@@ -224,7 +224,14 @@ value, jacobian = payoff.value_Jaco(x)
 grad_F(name, dim)
 ```
 
-The VI operator of classical minimization benchmark problems with product-of-simplex constraints. `name` selects one of `rosenbrock`, `dixon_price`, `zakharov`, `quadratic`, `styblinski_tang` or `rastrigin`; `dim = m*n` is the flat dimension (use `m = 1` for $\Delta_n$). The input may be a 1-D vector of length `dim` or a 2-D array of shape `(m, n)`; a 2-D input is flattened internally, and the result is reshaped to the input shape before returning.
+The VI operator of classical minimization benchmark problems with product-of-simplex constraints
+
+$$\min_{\pi} f({\rm flatten}(\pi))
+\quad\text{subject to}\quad
+\sum_a \pi_{i,a}=1,\ \pi_{i,a}\ge 0
+\quad (i=1,\dots,m) .$$
+
+`name` selects one of `rosenbrock`, `dixon_price`, `zakharov`, `quadratic`, `styblinski_tang` or `rastrigin`; `dim = m*n` is the flat dimension (use `m = 1` for $\Delta_n$). The input may be a 1-D vector of length `dim` or a 2-D array of shape `(m, n)`; a 2-D input is flattened internally, and the result is reshaped to the input shape before returning.
 
 ```python
 from builtin_models import grad_F
@@ -234,7 +241,6 @@ value = model.fun(x)       # scalar objective, not used by fpbvi_solve
 gradient = model.grad(x)   # operator for VI
 hessian = model.hess(x)    # Jacobian in shape x.shape + x.shape
 ```
-
 
 ## Experiments on VIs and Games
 
@@ -340,16 +346,7 @@ values as an order-of-magnitude guide, not as a benchmark.
 
 ## Experiments on Minimization Benchmarks
 
-SciPy's `trust-constr` is a widely used general-purpose minimizer, and `fpbvi_solve` applies to minimization over product-of-simplex constraints by using the gradient as the operator. `benchmarks/trust_constr_comparison.py` compares the two methods on this problem class:
-
-$$\min_{\pi} f(\operatorname{vec}\pi)
-\quad\text{subject to}\quad
-\sum_a \pi_{i,a}=1,\ \pi_{i,a}\ge 0
-\quad (i=1,\dots,m),$$
-
-where the six smooth test functions — Rosenbrock, ill-conditioned quadratic,
-Styblinski–Tang, Rastrigin, Dixon–Price and Zakharov — are evaluated on the
-flattened point. The two methods are:
+SciPy's `trust-constr` is a widely used general-purpose minimizer, and `fpbvi_solve` applies to minimization over product-of-simplex constraints by using the gradient as the operator. `benchmarks/trust_constr_comparison.py` compares the two methods on the minimization problem defined by `grad_F`. The six smooth test functions — Rosenbrock, an ill-conditioned quadratic, Styblinski–Tang, Rastrigin, Dixon–Price and Zakharov — are evaluated on the flattened point on feasible set $\Delta_n^m$. The two methods are:
 
 | Method         | Solver                                                                                                                                 |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
