@@ -1,10 +1,11 @@
-"""Path-following solvers for variational inequalities over simplices.
+"""Path-following solver for variational inequalities over product-of-simplex.
 
-``FP_VI`` solves ``VI(F, Delta_n^m)`` by a single-level predictor-corrector
-path-following iteration.  The operator interface is
-``value_Jaco(x) -> (F, JF)``.  Pass ``verbose=True`` to ``solve`` to print the
-iteration trace.
+``fpbvi_solve`` solves ``VI(F, Delta_n^m)`` by a single-level
+predictor-corrector path-following iteration. The operator interface is either
+``value_Jaco(x) -> (F, JF)`` (``jac=True``), a value function plus a separate
+Jacobian (``jac=Jaco``), or a value function alone (``jac=None`` or
+``jac=False``, derivative-free mode with an internal Broyden approximation).
 """
-from .fpvi_numpy import FP_VI
+from .fpbvi_numpy import fpbvi_solve
 
-__all__ = ["FP_VI"]
+__all__ = ["fpbvi_solve"]

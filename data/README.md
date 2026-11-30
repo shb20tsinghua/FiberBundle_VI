@@ -3,11 +3,13 @@
 This folder contains the per-instance results behind the numerical experiments of the
 repository. There are three experiment families, one per path-following variant:
 
-| Directory                 | Iteration                                       | Log files       | Tables   |
-| ------------------------- | ----------------------------------------------- | --------------- | -------- |
-| `singlelevel_derivfree/`  | single-level, derivative-free (Broyden wrapper) | 32 VI + 28 game | 3.1, 3.2 |
-| `singlelevel_derivbased/` | single-level, derivative-based                  | 32 VI + 28 game | 2.1, 2.2 |
-| `twolevel_derivbased/`    | two-level, derivative-based                     | 32 VI + 28 game | 1.1, 1.2 |
+| Directory                 | Release | Iteration                      | Log files       | Tables   |
+| ------------------------- | ------- | ------------------------------ | --------------- | -------- |
+| `singlelevel_derivfree/`  | v0.2.0  | single-level, derivative-free  | 32 VI + 28 game | 3.1, 3.2 |
+| `singlelevel_derivbased/` | v0.2.0  | single-level, derivative-based | 32 VI + 28 game | 2.1, 2.2 |
+| `twolevel_derivbased/`    | v0.1.0  | two-level, derivative-based    | 32 VI + 28 game | 1.1, 1.2 |
+
+The two-level derivative-based runs use release v0.1.0. The single-level derivative-based and single-level derivative-free runs use release v0.2.0; the latest release has strictly better performance.
 
 All three families use the same settings: `gap_tol = 1e-5`, 200 instances per configuration
 (seeds `0 ... 199`), and the algorithm converged on every instance (`success = True` in every row).
@@ -36,7 +38,7 @@ families together contain 36,000 rows, all with `success = True`.
 | `game/` | `payoff_<m>_<n>.log`                   | payoff-tensor operator, CP rank `R = m*n`                                                              |
 
 In `vi/`, only the neural-network operator is tested: `kkt` selects the KKT corrector
-(`efficient_corrector=False`) and `barr` the barrier corrector (`efficient_corrector=True`).
+(`corrector="kkt"`) and `barr` the barrier corrector (`corrector="barr"`).
 In `game/`, only the barrier corrector is used: `nn` selects the neural-network operator and
 `payoff` the payoff-tensor operator.
 
@@ -56,7 +58,7 @@ the row format are:
 | `success`     | `True` if the solver reached the requested gap tolerance                           |
 | `nit`         | total iteration count                                                              |
 | `gap`         | final gap value: $\mathrm{gap}(\sigma)$ or $\max_i\mathrm{gap}_i(\pi)$             |
-| `barrier_sum` | final barrier-parameter sum: $\mathbf{1}^\top\mu$ or $\max_i\mathbf{1}^\top\tau_i$ |
+| `barrier_sum` | final barrier-parameter sum: $\mathbf{1}^\top\mu$ or $\sum_i\mathbf{1}^\top\tau_i$ |
 | `G_norm`      | norm of the fixed-point bundle equation residual                                   |
 | `avoid_n`     | number of singularity-avoidance steps                                              |
 
@@ -201,5 +203,5 @@ Compared with the classical two-level iteration, the single-level iteration need
 
 All rows are determined by the random seed: the operator parameters and the starting point are drawn
 after `np.random.seed(seed)`, and the singularity-avoidance steps draw from the same generator. The
-logs are therefore reproducible on a given platform, library version, and BLAS thread count;
-the driver pins the number of BLAS/OpenMP threads to one by default.
+logs are therefore reproducible on a given platform, library version, and BLAS thread count; the logs
+were produced with one BLAS thread.

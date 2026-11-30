@@ -5,36 +5,38 @@
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/shb20tsinghua/FiberBundle_VI/blob/main/examples/quickstart.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Reference implementation of the *fixed-point bundle* predictor–corrector path-following method for
+Reference implementation of the *fixed-point bundle* predictor–corrector path-following method:
+- A general-purpose solver for variational inequalities on the product of simplices, $\mathrm{VI}(F,\Delta_n^m)$, including the Nash equilibrium problem of $m$-player $n$-action general-sum games.
+- The method requires no monotonicity or other structural assumptions: it performs path-following on a fiber bundle from an arbitrary starting point, detects and avoids singularities, and guarantees global linear convergence.
 
-- variational inequalities on the simplex, $\mathrm{VI}(F,\Delta_n)$, and
-- variational inequalities on the product of simplices, $\mathrm{VI}(F,\Delta_n^m)$, which include the Nash equilibrium problem of $m$-player $n$-action general-sum games.
+The solver supports derivative-free mode, which requires only a value function `value(x) -> F`, and derivative-based mode, which additionally requires an operator Jacobian function `Jaco(x) -> JF`.
 
-Both cases are handled by `FP_VI` in `solver/fpvi_numpy.py`: the simplex case $\mathrm{VI}(F,\Delta_n)$ is the special case $m = 1$ of $\mathrm{VI}(F,\Delta_n^m)$. The method requires no monotonicity or other structural assumptions: it performs path-following on a fiber bundle from an arbitrary starting point, detects and avoids singularities, and guarantees global linear convergence.
+The repository contains two experiment families:
 
-The solver accepts any object exposing a `value_Jaco(x) -> (F, JF)` method, where `F` is the operator value and `JF` its Jacobian at `x`.
-`builtin_model.py` also provides `DerivFreeWrapper`, which turns an object exposing only `value(x) -> F` into a `value_Jaco` operator using a Broyden rank-one Jacobian approximation; this enables the derivative-free mode.
+- **VIs and games:** 36,000 highly nonlinear instances in derivative-free and derivative-based modes, with the `gap_tol = 1e-5` target met on every instance.
+- **Minimization benchmarks:** a comparison with SciPy's `trust-constr` general-purpose minimizer on six classical minimization problems with product-of-simplex constraints. `fpbvi_solve` solves all 1,560 runs and is about 4.06× faster in median wall-clock time. Additionally, at `gap_tol = 1e-8`, it converges on all 2,080 runs.
 
-The repository reports results for 36,000 highly nonlinear instances, covering derivative-free and derivative-based modes; the gap tolerance `1e-5` is met on every instance.
+<p align="center">
+  <img src="docs/overview1.png" width="49%">
+  <img src="docs/overview2.png" width="49%">
+</p>
 
-![Convergence of the path-following iteration](docs/overview.png)
+*Each figure is produced by a configured run in `main.py`.*
 
-*Convergence of two representative runs; reproducible with `python docs/plot_overview.py`.*
+**Contents:** [Overview](#overview) · [Installation](#installation) · [Quick start](#quick-start) · [Repository structure](#repository-structure) · [Solver API](#solver-api) · [Built-in operator models](#built-in-operator-models) · [Experiments on VIs and Games](#experiments-on-vis-and-games) · [Experiments on Minimization Benchmarks](#experiments-on-minimization-benchmarks) · [Citation](#citation) · [License](#license)
 
-**Contents:** [Overview](#overview) · [Installation](#installation) · [Quick start](#quick-start) · [Repository structure](#repository-structure) · [Solver API](#solver-api) · [Built-in operator models](#built-in-operator-models) · [Custom operators](#custom-operators) · [Numerical experiments](#numerical-experiments) · [Cost per iteration](#cost-per-iteration) · [Release notes](#release-notes) · [Citation](#citation) · [License](#license)
-
-Python ≥ 3.9 · NumPy ≥ 2.2 · SciPy ≥ 1.10 · MIT License
+Python ≥ 3.10 · NumPy ≥ 2.2 · SciPy ≥ 1.10 · MIT License
 
 ## Overview
 
 The repository accompanies two papers:
 
-| #   | Paper                                                                                                                                                                                                                | Implementation                                                              |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| 1   | *A path-following framework on fiber bundle for variational inequalities* — [arXiv:2606.00778](https://arxiv.org/abs/2606.00778), [Optimization Online](https://optimization-online.org/?p=34972)                    | `solver/fpvi_numpy.py` — class `FP_VI`, simplex case $m = 1$                |
-| 2   | *The fixed-point bundle method over product-of-simplex domains arising from game equilibria* — [arXiv:2609.16158](https://arxiv.org/abs/2609.16158), [Optimization Online](https://optimization-online.org/?p=36751) | `solver/fpvi_numpy.py` — class `FP_VI`, product-of-simplices case $m \ge 1$ |
+| #   | Paper                                                                                                                                                                                                                | Implementation                                                             |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| 1   | *A path-following framework on fiber bundle for variational inequalities* — [arXiv:2606.00778](https://arxiv.org/abs/2606.00778), [Optimization Online](https://optimization-online.org/?p=34972)                    | `solver/fpbvi_numpy.py` — `fpbvi_solve`, simplex case $m = 1$              |
+| 2   | *The fixed-point bundle method over product-of-simplex domains arising from game equilibria* — [arXiv:2609.16158](https://arxiv.org/abs/2609.16158), [Optimization Online](https://optimization-online.org/?p=36751) | `solver/fpbvi_numpy.py` — `fpbvi_solve`, product-of-simplex case $m \ge 1$ |
 
-The repository contains the solver, the two built-in operator models used to generate random test instances, the derivative-free Jacobian wrapper, the experiment driver, the full per-instance logs behind the tables below, and per-iteration cost measurements.
+The repository contains the solver, the built-in operator models used to generate random test instances, the experiment driver, and the full per-instance logs behind the tables below.
 
 ## Installation
 
@@ -51,213 +53,106 @@ pip install -r requirements.txt
 
 Requirements:
 
-- Python ≥ 3.9 (tested with Python 3.14)
-- NumPy ≥ 2.2 (`np.vecdot` and `np.matvec` are used in `solver/fpvi_numpy.py`)
-- SciPy ≥ 1.10 (`scipy.linalg.lu_factor`, `scipy.linalg.lu_solve`, `scipy.optimize.brentq`)
+- Python ≥ 3.10 (tested with Python 3.14)
+- NumPy ≥ 2.2 (`np.vecdot` and `np.matvec` are used in `solver/fpbvi_numpy.py`)
+- SciPy ≥ 1.10 (`scipy.linalg.cho_factor`, `scipy.linalg.cho_solve`, `scipy.optimize.brentq`)
 
-No GPU is needed; the solver is pure NumPy/SciPy. Only the development helper `docs/plot_overview.py` additionally needs matplotlib.
+No GPU is needed; the solver is pure NumPy/SciPy. The optional plotting mode in `main.py` additionally needs matplotlib.
 
 ## Quick start
 
 ### Try the Colab notebook without installation
 
-A self-contained Colab notebook builds one operator on $\Delta_n^m$ with arbitrary `m, n`, solves it with the solver `FP_VI`, and plots the convergence trace.
-It can use the custom operator or the built-in models, optionally behind the derivative-free wrapper.
+A self-contained Colab notebook builds one operator on $\Delta_n^m$ with arbitrary `m, n`, solves it with `fpbvi_solve`, and plots the convergence trace.
+It can use the custom operator, `nn_F`, `payoff_F`, or `grad_F`, optionally in derivative-free mode.
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/shb20tsinghua/FiberBundle_VI/blob/main/examples/quickstart.ipynb)
 
-### From the command line
+### Run the configured experiment
+
+`main.py` builds one operator and calls `fpbvi_solve`. Configure the run by editing the constants at the top of `main.py`. Then run:
 
 ```bash
 python main.py
 ```
 
-This solves the demo instance — a payoff-tensor game with `m = n = 16` and `R = 256`, seed `0`, barrier corrector, `gap_tol = 1e-5` — and prints one result line such as
+The default is a payoff-tensor game with `m = n = 16`, `R = 256` and seed `0` in derivative-free mode. It prints the iteration trace and one result line such as:
 
-```
-|  0  |True   |  283  |9.979242e-06|1.563711e-04|3.457712e-10|   0   |
-```
-
-(the columns are `seed | success | nit | gap | barrier_sum | G_norm | avoid_n`; see [Solver API](#solver-api)).
-
-```bash
-# simplex case (m = 1) with the built-in network;
-# hidden layers default to [m*n] = [64]
-python main.py --dimension 1 64 --model nn_F --seed 3
-
-# simplex case (m = 1) with the payoff-tensor operator;
-# CP rank defaults to m*n = 8
-python main.py --dimension 1 8 --model payoff_F --seed 0
-
-# product-of-simplices case (m > 1): defaults are [m*n] / m*n
-python main.py --dimension 16 16 --model payoff_F --seed 0
-python main.py --dimension 16 16 --model nn_F --hidden-layers "[256, 128]" --seed 0
-
-# derivative-free mode: wrap the operator in DerivFreeWrapper
-python main.py --dimension 8 8 --model payoff_F --seed 0 --derivative-free
-
-# print the per-iteration trace
-python main.py --dimension 8 8 --model payoff_F --seed 0 --verbose
+```text
+|  0  |True   |  246  |9.583179e-06|1.417575e-04|8.330841e-11|   0   |
 ```
 
-`--model` selects the built-in model `nn_F` or `payoff_F`. `--hidden-layers` configures `nn_F`; `--rank` configures `payoff_F`; `--derivative-free` wraps the selected model in `DerivFreeWrapper`; `--kkt` switches from the barrier corrector to the KKT corrector; `--verbose` prints the per-iteration trace to stdout.
+The main settings are:
 
-The available options are:
+| Constant       | Explanation and associated settings                                                                                                                                                                                                                 |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SEED`         | Seed for the operator parameters and the random Dirichlet starting point.                                                                                                                                                                           |
+| `DIMENSION`    | Dimension `(m, n)` of the product-of-simplex domain.                                                                                                                                                                                                |
+| `MODEL_NN`     | Neural-network operator. The network has widths `[m*n, *HIDDEN_LAYERS, m*n]`; configure `HIDDEN_LAYERS` (default `[m*n]`). Example: `MODEL = MODEL_NN; HIDDEN_LAYERS = [256, 128]`.                                                                 |
+| `MODEL_PAYOFF` | Payoff-tensor operator. The payoff tensor has `m` players, `n` actions and CP rank `RANK` (default `m*n`). Example: `MODEL = MODEL_PAYOFF; RANK = 256`.                                                                                             |
+| `MODEL_GRAD`   | Gradient-field operator. Select the field with `GRAD_PROBLEM` (default `"rosenbrock"`); options are `rosenbrock`, `dixon_price`, `zakharov`, `quadratic`, `styblinski_tang`, `rastrigin`. Example: `MODEL = MODEL_GRAD; GRAD_PROBLEM = "zakharov"`. |
+| `PLOT`         | Set `PLOT = True` to plot the iteration trace. The figure is written to `PLOT_OUTPUT` (default `docs/overview.png`).                                                                                                                                |
 
-| Option                     | Meaning                                                                                                                         |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `--dimension M N`          | dimensions `m n`; required                                                                                                      |
-| `--model {nn_F, payoff_F}` | operator model; required                                                                                                        |
-| `--seed N`                 | random seed of the instance (default `0`)                                                                                       |
-| `--gap-tol T`              | required gap tolerance (default `1e-5`)                                                                                         |
-| `--hidden-layers LIST`     | bracketed list of hidden-layer widths, e.g. `"[8, 4]"` or `"[]"` (nn_F only; default `[m*n]`)                                   |
-| `--rank R`                 | CP rank of the payoff-tensor model (payoff_F only; default `m*n`)                                                               |
-| `--kkt`                    | use the KKT corrector instead of the barrier corrector                                                                          |
-| `--derivative-free`        | wrap the operator in `DerivFreeWrapper` (Broyden rank-one Jacobian approximation)                                               |
-| `--verbose`                | print the per-iteration trace to stdout                                                                                         |
-| `--threads N\|auto`        | number of BLAS/OpenMP threads (default `1`); `auto` keeps the library defaults; keep it fixed for reproducible iteration counts |
-
-`python main.py --help` prints the same list.
-
-To call the solver directly on your own operator, see [Custom operators](#custom-operators).
 
 ## Repository structure
 
-| Path                         | Description                                                                                                                                                                         |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `main.py`                    | Experiment driver and command-line interface: instance construction, derivative-free wrapping, result-line formatting, BLAS-thread bootstrap.                                       |
-| `builtin_model.py`           | The two built-in operator models `nn_F` and `payoff_F`, and the derivative-free wrapper `DerivFreeWrapper`.                                                                         |
-| `solver/fpvi_numpy.py`       | Class `FP_VI` — single-level predictor–corrector path-following solver for $\mathrm{VI}(F,\Delta_n^m)$; $\mathrm{VI}(F,\Delta_n)$ is the case $m = 1$.                              |
-| `solver/find_root_numpy.py`  | Bit-identical reimplementation of `scipy.optimize.elementwise.find_root`, used because it is faster than calling the SciPy function. See the SciPy documentation for the algorithm. |
-| `tests/`                     | Self-contained pytest suite (`test_fpvi_numpy.py`) for input validation, the bundle Jacobian, both correctors and the stopping rules.                                               |
-| `data/`                      | Per-instance experiment logs of the three experiment families (180 log files, 36,000 results); see [data/README.md](data/README.md).                                                |
-| `data/README.md`             | Layout, file naming, log format and all six experiment tables of the data folder.                                                                                                   |
-| `docs/overview.png`          | Convergence of two representative runs; see [Numerical experiments](#numerical-experiments).                                                                                        |
-| `docs/plot_overview.py`      | Development helper that regenerates `docs/overview.png`; requires matplotlib.                                                                                                       |
-| `examples/quickstart.ipynb`  | Colab quickstart: arbitrary `m, n` with the single solver `FP_VI`, custom or built-in operators, optional derivative-free wrapper.                                                  |
-| `docs/cpu_per_iteration.png` | Measured average CPU time per solver iteration; see [Cost per iteration](#cost-per-iteration).                                                                                      |
-| `requirements.txt`           | Python dependencies.                                                                                                                                                                |
-| `LICENSE`                    | MIT license.                                                                                                                                                                        |
-| `CITATION.cff`               | Citation metadata for the repository.                                                                                                                                               |
+| Path                        | Description                                                                                                                                                                         |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `main.py`                   | Experiment driver: construct and solve an instance, printing and plotting the iteration trace.                                                                                      |
+| `builtin_models.py`         | Built-in operator models `nn_F`, `payoff_F`, `grad_F`.                                                                                                                              |
+| `solver/fpbvi_numpy.py`     | The solver and its entrance point `fpbvi_solve`.                                                                                                                                    |
+| `solver/find_root_numpy.py` | Bit-identical reimplementation of `scipy.optimize.elementwise.find_root`, used because it is faster than calling the SciPy function. See the SciPy documentation for the algorithm. |
+| `tests/test_fpbvi_numpy.py` | Self-contained pytest suite for input validation, the bundle Jacobian, both correctors and the stopping rules.                                                                      |
+| `benchmarks/`               | Benchmarks with `trust-constr` on minimization with product-of-simplex constraints; see [Experiments on Minimization Benchmarks](#experiments-on-minimization-benchmarks).          |
+| `data/`                     | Per-instance experiment logs of the three experiment families on general VIs (180 log files, 36,000 results); see [data/README.md](data/README.md).                                 |
+| `examples/quickstart.ipynb` | Notebook for Colab quickstart.                                                                                                                                                      |
 
 ## Solver API
 
-The solver handles $\mathrm{VI}(F,\Delta_n^m)$ with $\mathrm{VI}(F,\Delta_n)$ as the special $m = 1$ case. Import it from the `solver` package and pass a starting point of shape `(m, n)`:
-
 ```python
-from solver import FP_VI
+from solver import fpbvi_solve
 
-solution, info = FP_VI(operator).solve(iter_init, gap_tol, ...)
+solution, info = fpbvi_solve(
+    oper, pi0, jac=None, gap_tol=1e-5,
+    corrector="auto", maxnit=5000,
+    verbose=False, print_preci=6,
+)
 ```
 
-### `solve(...)` parameters
+### `fpbvi_solve(...)` parameters
 
-| Parameter             | Default  | Meaning                                                                                                                                                                                                                                                               |
-| --------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `iter_init`           | required | Starting point: array of shape `(m, n)` in the relative interior of $\Delta_n^m$, with $m \ge 1$.                                                                                                                                                                     |
-| `gap_tol`             | required | Required precision. The solver stops when $`\max_i \mathrm{gap}_i(\pi) \le \texttt{gap\_tol}`$, where $`\mathrm{gap}_i(\pi) = \pi_i^\top F_i(\pi) - \min_a F_{i,a}(\pi)`$; for $m = 1$ this is $`\mathrm{gap}(\sigma) = \sigma^\top F(\sigma) - \min_a F_a(\sigma)`$. |
-| `efficient_corrector` | `True`   | Which regularised Newton corrector to use. `True`: corrector derived from the barrier problem (faster and recommended). `False`: corrector derived from the perturbed KKT conditions.                                                                                 |
-| `maxnit`              | `10000`  | Maximum total number of predictor–corrector iterations.                                                                                                                                                                                                               |
-| `verbose`             | `False`  | If `True`, print the iteration trace to stdout; `False` (the default) prints nothing.                                                                                                                                                                                 |
-| `print_preci`         | `6`      | Number of decimal places in the printed trace.                                                                                                                                                                                                                        |
+| Parameter     | Default  | Meaning                                                                                                                                                                                                                                                |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `oper`        | required | The operator function. Expected ``value_Jaco(x) -> (F, JF)`` for ``jac=True``, and ``value(x) -> F`` for ``jac=False``, ``jac=None``, or a callable ``jac``.                                                                                           |
+| `pi0`         | required | Starting point: array of shape `(m, n)` or `(n,)` in the interior of $\Delta_n^m$ or $\Delta_n$.                                                                                                                                                       |
+| `jac`         | `None`   | How to obtain the Jacobian. `True`: `oper` returns `(F, JF)`. `None` or `False`: derivative-free mode, the Jacobian is approximated internally with Broyden updates. Callable: `oper(x)` returns the function value and `jac(x)` returns the Jacobian. |
+| `gap_tol`     | `1e-5`   | Required precision. The solver stops when $`\max_i \mathrm{gap}_i(\pi) \le \texttt{gap\_tol}`$, where $`\mathrm{gap}_i(\pi) = \pi_i^\top F_i(\pi) - \min_a F_{i,a}(\pi)`$.                                                                             |
+| `corrector`   | `'auto'` | Corrector to use. `'kkt'` uses the corrector derived from the perturbed KKT conditions and `'barr'` uses the corrector derived from the barrier problem. `'auto'` (default) switches between the two automatically.                                    |
+| `maxnit`      | `5000`   | Maximum total number of predictor–corrector iterations.                                                                                                                                                                                                |
+| `verbose`     | `False`  | If `True`, print the iteration trace to stdout; `False` (the default) prints nothing.                                                                                                                                                                  |
+| `print_preci` | `6`      | Number of decimal places in the printed trace.                                                                                                                                                                                                         |
 
 ### Return value
 
-`solve` returns `(solution, info)`:
+`fpbvi_solve` returns `(solution, info)`:
 
-|            | Meaning                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------ |
-| `solution` | Array of shape `(m, n)` in $\Delta_n^m$ (shape `(1, n)` for the simplex case), or `None` if the solver fails.      |
-| `info[0]`  | `nit` — total number of predictor–corrector iterations.                                                            |
-| `info[1]`  | Final gap: $\max_i \mathrm{gap}_i(\pi)$, or $\mathrm{gap}(\sigma)$ when $m = 1$.                                   |
-| `info[2]`  | `barrier_sum` — final barrier-parameter sum, $\sum_i \mathbf{1}^\top\tau_i$, or $\mathbf{1}^\top\mu$ when $m = 1$. |
-| `info[3]`  | `G_norm` — norm of the fixed-point bundle equation residual.                                                       |
-| `info[4]`  | `avoid_n` — number of singularity-avoidance steps.                                                                 |
+|            | Meaning                                                                                         |
+| ---------- | ----------------------------------------------------------------------------------------------- |
+| `solution` | Array of shape `(m, n)` or `(n,)` in $\Delta_n^m$ or $\Delta_n$, or `None` if the solver fails. |
+| `info[0]`  | `nit` — total number of predictor–corrector iterations.                                         |
+| `info[1]`  | Final gap: $\max_i \mathrm{gap}_i(\pi)$.                                                        |
+| `info[2]`  | `barrier_sum` — final barrier-parameter sum, $\sum_i \mathbf{1}^\top\tau_i$.                    |
+| `info[3]`  | `G_norm` — norm of the fixed-point bundle equation residual.                                    |
+| `info[4]`  | `avoid_n` — number of singularity-avoidance steps.                                              |
 
-When `verbose=True`, the solver prints a header followed by one row per predictor–corrector iteration to stdout. The columns are `nit | gap | barrier_sum | G_norm | d_sign | ratio | accept | tang_stepln | avoid_n`.
+When `verbose=True`, the solver prints a header followed by one row per predictor–corrector iteration to stdout. The columns are `nit | gap | barrier_sum | G_norm | d_sign | ratio | accept | eta | tan | avoid_n`.
 
-## Built-in operator models
+### Example
 
-`builtin_model.py` provides the two built-in random operators used in the experiments and the derivative-free wrapper. Both operators expose the same interface,
-`value(x) -> F` and `value_Jaco(x) -> (F, JF)`, where `JF` has shape `x.shape + x.shape`. The solver needs only `value_Jaco`; `DerivFreeWrapper` builds it from `value`.
-
-```python
-from builtin_model import DerivFreeWrapper, nn_F, payoff_F
-
-network = nn_F(0, [256, 256, 256], 0)                    # activation 0 = tanh
-payoff = payoff_F(0, 16, 16, 256)                        # m = 16, n = 16, CP rank R = 256
-operator = DerivFreeWrapper(payoff, rel_step=1e-6, refresh_every=200)
-```
-
-### Neural-network model
-
-```python
-nn_F(seed, layer_widths, activation)
-```
-
-A fully connected network with widths `layer_widths = [dim, *hidden_layers, dim]` and activation
-`0 = tanh`, `1 = sigmoid`, `2 = linear`. Weights use the rescaled Xavier normal distribution
-$`N(0, 2/(\text{fan\_in} + \text{fan\_out}))`$ (standard deviation
-$`1/\sqrt{(\text{fan\_in}+\text{fan\_out})/2}`$), which keeps the tanh activations out of saturation; biases are
-drawn from $N(0, 10^{-4})$ (standard deviation `1e-2`). The model represents a general real-analytic
-operator and can be used on either domain: `dim = n` for $\Delta_n$, `dim = m*n` for $\Delta_n^m$.
-The driver builds it as `nn_F(seed, [m*n, *hidden_layers, m*n], 0)`.
-
-### Payoff-tensor model
-
-```python
-payoff_F(seed, m, n, r)
-```
-
-The VI operator of a finite normal-form game with `m` players and `n` actions, represented by the
-gradient of a low-rank CP (canonical polyadic) payoff function
-
-$$f_i(\pi)=\sum_{r=1}^{R}\prod_{j=1}^{m}\left(U_{r,i,j}\,\pi_j\right),
-\qquad
-F_i(\pi)=\nabla_{\pi_i} f_i(\pi), \qquad \pi_i\in\Delta_n ,$$
-
-reducing the storage from $n^m$ to $Rmn$.
-The entries of $U\in\mathbb{R}^{R\times m\times n\times m}$ are drawn from $N(1, 1/m)$; `rank = m*n`
-is the setting used in the experiments. The operator is defined on the product domain
-$\Delta_n^m$; at `m = 1` it reduces to an operator on $\Delta_n$.
-
-### Derivative-free wrapper
-
-```python
-DerivFreeWrapper(model, rel_step=1e-6, refresh_every=200)
-```
-
-Turns any operator exposing `value(x) -> F` into an operator exposing `value_Jaco(x) -> (F, JF)`. The wrapper evaluates only the function value `F` and maintains a Broyden rank-one approximation `B` of the Jacobian. The first call builds `B` by one-sided finite differences with relative step `rel_step` (absolute step `rel_step * max(1, |x_k|)` for coordinate `k`); every following call applies the rank-one secant update
-
-$$B \leftarrow B + \frac{(y - B s)\,s^\top}{s^\top s},
-\qquad s = x - x_{\text{prev}}, \quad y = F(x) - F(x_{\text{prev}}),$$
-
-and after every `refresh_every` updates, `B` is re-initialised by finite differences to prevent drift (`0` disables re-initialisation). The first call costs `dim + 1` operator evaluations; each later call costs one operator evaluation plus an $O(\text{dim}^2)$ update. `value_Jaco` returns `(F, B)` with the current approximate Jacobian `B`.
-
-## Custom operators
-
-The solver accepts any object exposing the method
-
-```python
-value_Jaco(x) -> (F, JF)
-```
-
-where `F` is the operator value and `JF` its Jacobian at `x`. `x` and `F` have shape `(m, n)`, and `JF` has shape `(m, n, m, n)`, with `JF[i, :, j, :]` the derivative of block `F_i` with respect to block `x_j`.
-
-`DerivFreeWrapper` instead accepts any object exposing the method
-
-```python
-value(x) -> F
-```
-
-and turns it into an object with method `value_Jaco(x) -> (F, JF)`.
-
-In the demo below, `CustomOperator` defines an operator on $\Delta_n^m$ that flattens `x` internally and reshapes the result back.
+Solve $\mathrm{VI}(F,\Delta_n^m)$ with a custom operator $F$.
 
 ```python
 import numpy as np
-from solver import FP_VI
-from builtin_model import DerivFreeWrapper
 
 
 class CustomOperator:
@@ -269,45 +164,95 @@ class CustomOperator:
     def value(self, x):  # implement this for derivative-free mode
         shape = x.shape
         flat = x.ravel()
-        values = self.b + self.A @ flat + 0.5 * flat**2
-        return values.reshape(shape)
+        return (self.b + self.A @ flat + 0.5 * flat**2).reshape(x.shape)
 
-    def value_Jaco(self, x):  # implement this for derivative-based mode
-        shape = x.shape
-        flat = x.ravel()
-        values = self.b + self.A @ flat + 0.5 * flat**2
+    def Jaco(self, x):  # implement this for derivative-based mode
         jacobian = self.A.copy()
-        jacobian[np.diag_indices_from(jacobian)] += flat
-        return values.reshape(shape), jacobian.reshape(shape + shape)
+        jacobian[np.diag_indices_from(jacobian)] += x.ravel()
+        return jacobian.reshape(x.shape + x.shape)
 
-m, n = 3, 5
-rng = np.random.default_rng(0)
-A = rng.standard_normal((m * n, m * n))
-b = rng.standard_normal(m * n)
-derivfree = True
-vi_problem = DerivFreeWrapper(CustomOperator(A, b)) if derivfree else CustomOperator(A, b)
 
-x_init = rng.dirichlet(np.ones(n), size=(m,))
-solution, info = FP_VI(vi_problem).solve(x_init, gap_tol=1e-8)
-print(info)
+operator = CustomOperator(A, b)
+solution, info = fpbvi_solve(operator.value, pi0, jac=None)        # derivative-free
+solution, info = fpbvi_solve(operator.value, pi0, jac=operator.Jaco)  # derivative-based
 ```
 
-## Numerical experiments
+## Built-in operator models
 
-The headline experiments use the single-level `FP_VI` iteration in derivative-free mode. Each iteration is one predictor step plus one corrector step, with accept/reject step-size adaptation. Unlike the classical two-level iteration, there is no inner corrector subiteration loop.
+`builtin_models.py` provides three model classes. `nn_F` and `payoff_F` are the random operators used in the paper experiments; they expose `value(x) -> F` and `value_Jaco(x) -> (F, JF)`. `grad_F` wraps the classical minimization benchmark problems and exposes `fun(z)`, `grad(z)` and `hess(z)`.
+
+### `nn_F` — neural-network operator
+
+```python
+nn_F(seed, layer_widths, activation)
+```
+
+A fully connected network with widths `layer_widths = [dim, *hidden_layers, dim]` and activation `0 = tanh`, `1 = sigmoid`, `2 = linear`. Weights use the rescaled Xavier normal distribution, which keeps the tanh activations out of saturation; biases are drawn from $N(0, 10^{-4})$. For a VI on $\Delta_n^m$, `dim = m*n` (use `m = 1` for $\Delta_n$). The input may be a 1-D vector of length `dim` or a 2-D array of shape `(m, n)`; a 2-D input is flattened internally, and the result is reshaped to the input shape before returning.
+
+```python
+from builtin_models import nn_F
+
+network = nn_F(0, [256, 256, 256], 0)  # activation 0 = tanh
+value, jacobian = network.value_Jaco(x)
+```
+
+### `payoff_F` — payoff-tensor operator
+
+```python
+payoff_F(seed, m, n, r)
+```
+
+The VI operator of a finite normal-form game with `m` players and `n` actions, represented by the gradient of a low-rank CP (canonical
+polyadic) payoff function
+
+$$f_i(\pi)=\sum_{r=1}^{R}\prod_{j=1}^{m}\left(U_{r,i,j}\,\pi_j\right),
+\qquad
+F_i(\pi)=\nabla_{\pi_i} f_i(\pi), \qquad \pi_i\in\Delta_n ,$$
+
+reducing the storage from $n^m$ to $Rmn$. The entries of $U\in\mathbb{R}^{R\times m\times n\times m}$ are drawn from $N(1, 1/m)$; `rank = m*n` is the setting used in the experiments. The operator is defined on the product domain $\Delta_n^m$, with `m = 1` for $\Delta_n$.
+
+```python
+from builtin_models import payoff_F
+
+payoff = payoff_F(0, 16, 16, 256)  # m = 16, n = 16, CP rank R = 256
+value, jacobian = payoff.value_Jaco(x)
+```
+
+### `grad_F` — gradient-field operator
+
+```python
+grad_F(name, dim)
+```
+
+The VI operator of classical minimization benchmark problems with product-of-simplex constraints. `name` selects one of `rosenbrock`, `dixon_price`, `zakharov`, `quadratic`, `styblinski_tang` or `rastrigin`; `dim = m*n` is the flat dimension (use `m = 1` for $\Delta_n$). The input may be a 1-D vector of length `dim` or a 2-D array of shape `(m, n)`; a 2-D input is flattened internally, and the result is reshaped to the input shape before returning.
+
+```python
+from builtin_models import grad_F
+
+model = grad_F("zakharov", 10)
+value = model.fun(x)       # scalar objective, not used by fpbvi_solve
+gradient = model.grad(x)   # operator for VI
+hessian = model.hess(x)    # Jacobian in shape x.shape + x.shape
+```
+
+
+## Experiments on VIs and Games
+
+The headline experiments use the single-level `fpbvi_solve` iteration in derivative-free mode. Each iteration is one predictor step plus one corrector step, with accept/reject step-size adaptation. Unlike the classical two-level iteration, there is no inner corrector subiteration loop.
 
 The single-level derivative-based implementation and the two-level derivative-based implementation are also included in the experiments.
+The two-level derivative-based runs are based on release v0.1.0. The single-level derivative-based and single-level derivative-free runs are based on release v0.2.0, and the latest release has strictly better performance.
 See [data/README.md](data/README.md) for the 36,000 per-instance results of the entire experiment.
 
 All settings use `gap_tol = 1e-5`, 200 instances per setting (seeds `0 ... 199`), and the algorithm converged on every instance. Tables 1 and 2 report the mean and median iteration counts as `int(mean(nit)) / int(median(nit))`.
 
 ### $\mathrm{VI}(F,\Delta_n)$ — simplex case (`m = 1`)
 
-- **Operator:** tanh network, Xavier normal initialisation, architecture `[n, n, n]` with `n` from 2 to 1024, and `[256]*d` with depth `d` from 2 to 8.
+- **Operator:** tanh network, Xavier normal initialization, architecture `[n, n, n]` with `n` from 2 to 1024, and `[256]*d` with depth `d` from 2 to 8.
 - **Starting point:** random in $\Delta_n$ (shape `(1, n)`).
 - **Precision:** `gap_tol = 1e-5`, i.e. $\mathrm{gap}(\sigma)\le 1\text{e-}5$.
 - **Correctors:** both the KKT corrector and the barrier corrector.
-- **Derivative-free:** `DerivFreeWrapper(rel_step=1e-6, refresh_every=200)`.
+- **Derivative-free:** `jac=False`.
 - **Instances:** 200 per setting, 6400 in total. The algorithm converged on every instance.
 
 **Table 1.** Iteration counts (mean / median) solving $\mathrm{VI}(F,\Delta_n)$ with the single-level derivative-free iteration.
@@ -332,20 +277,20 @@ All settings use `gap_tol = 1e-5`, 200 instances per setting (seeds `0 ... 199`)
 | `[256]*d`    | 7          | 259 / 240 | 259 / 243 |
 | `[256]*d`    | 8          | 253 / 242 | 255 / 242 |
 
-For the tanh network with Xavier normal initialisation, the function complexity actually *decreases*
+For the tanh network with Xavier normal initialization, the function complexity actually *decreases*
 as the depth increases, which is why the iteration count generally falls with `d`.
 
-When the dimension is large, the KKT corrector needs more iterations than the barrier corrector (the efficient corrector), because its barrier residual contains a `1/pi_i` term that can overflow when some `pi_i[a]` is small; this becomes more likely as `n` grows.
+When the dimension is large, the KKT corrector needs more iterations than the barrier corrector, because its barrier residual contains a `1/pi_i` term that can overflow when some `pi_i[a]` is small; this becomes more likely as `n` grows.
 
-### $\mathrm{VI}(F,\Delta_n^m)$ — product-of-simplices case (`m > 1`)
+### $\mathrm{VI}(F,\Delta_n^m)$ — product-of-simplex case (`m > 1`)
 
 - **Operators:**
-  - *Neural-network model:* tanh network with architecture `[mn, mn, mn]`, Xavier normal initialisation.
+  - *Neural-network model:* tanh network with architecture `[mn, mn, mn]`, Xavier normal initialization.
   - *Payoff-tensor model:* low-rank CP payoff with `R = mn`, `U ~ N(1, 1/m)`.
 - **Starting point:** random in $\Delta_n^m$ (shape `(m, n)`).
 - **Precision:** `gap_tol = 1e-5`, i.e. $\mathrm{gap}_i(\pi)\le 1\text{e-}5$ for every player.
-- **Corrector:** barrier corrector only (`efficient_corrector=True`), the faster choice in the experiments of Paper 1 (see Table 1).
-- **Derivative-free:** `DerivFreeWrapper(rel_step=1e-6, refresh_every=200)`.
+- **Corrector:** barrier corrector only (`corrector="barr"`).
+- **Derivative-free:** `jac=False`.
 - **Dimensions:** fixed player number `m = 8` with action number `n` from 2 to 32; fixed action number `n = 8` with player number `m` from 2 to 32; fixed total dimension `mn = 256` with `(m, n)` from `(2, 128)` to `(128, 2)`.
 - **Instances:** 200 per setting, 5600 in total. The algorithm converged on every instance.
 
@@ -374,12 +319,10 @@ When the dimension is large, the KKT corrector needs more iterations than the ba
 Solving with the payoff operator is significantly easier than with the neural-network operator:
 networks produce stronger nonlinearity and a more twisted singular manifold.
 
-## Cost per iteration
+### Cost per Iteration
 
 The cost of a run can be estimated as `CPU time ≈ nit × c`, where `c` is the average CPU time per
-solver iteration. The figure below gives `c` for both problem families. The values are measured with
-`time.process_time()` around `solve()` only (operator construction and the initial draw excluded),
-one BLAS thread (the driver's default) and `gap_tol=1e-5`.
+solver iteration. The figure below gives `c` for both problem families. The values are measured with `gap_tol=1e-5`.
 
 ![Average CPU time per solver iteration](docs/cpu_per_iteration.png)
 
@@ -395,12 +338,61 @@ at about constant.
 Windows, NumPy 2.5/OpenBLAS, SciPy 1.18, Python 3.14); expect ±20–30% on another machine. Use the
 values as an order-of-magnitude guide, not as a benchmark.
 
-## Release notes
+## Experiments on Minimization Benchmarks
 
-| Version                   | Highlights                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **v0.2.0** (this release) | One class `FP_VI` in `solver/fpvi_numpy.py`, with $\mathrm{VI}(F,\Delta_n)$ as the special case $m = 1$. The built-in operator models and the new derivative-free wrapper `DerivFreeWrapper` moved into `builtin_model.py`. The iteration is single-level: one predictor plus one corrector step with accept/reject step-size adaptation. New experiments: single-level derivative-free (headline), single-level derivative-based, and the retained two-level derivative-based, each with its own per-instance logs under `data/`. |
-| v0.1.0                    | Two separate solver classes, `VI_simplex` for $\mathrm{VI}(F,\Delta_n)$ in `solvers/vi_numpy.py` and `VI_simplex_product` for $\mathrm{VI}(F,\Delta_n^m)$ in `solvers/game_numpy.py`. The implementation follows the classical two-level iteration with an inner corrector subiteration loop after each predictor step.                                                                                                                                                                                                            |
+SciPy's `trust-constr` is a widely used general-purpose minimizer, and `fpbvi_solve` applies to minimization over product-of-simplex constraints by using the gradient as the operator. `benchmarks/trust_constr_comparison.py` compares the two methods on this problem class:
+
+$$\min_{\pi} f(\operatorname{vec}\pi)
+\quad\text{subject to}\quad
+\sum_a \pi_{i,a}=1,\ \pi_{i,a}\ge 0
+\quad (i=1,\dots,m),$$
+
+where the six smooth test functions — Rosenbrock, ill-conditioned quadratic,
+Styblinski–Tang, Rastrigin, Dixon–Price and Zakharov — are evaluated on the
+flattened point. The two methods are:
+
+| Method         | Solver                                                                                                                                 |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `trust-constr` | `scipy.optimize.minimize` with product-of-simplex constraint given by `Bounds` and `LinearConstraint`, analytic gradient, Hessian-free |
+| `fpbvi-auto`   | `fpbvi_solve(grad, x0, jac=False, corrector="auto")`, derivative-free                                                                  |
+
+Both methods use the same gap optimality measure and stopping rule. `fpbvi_solve` stops on this gap directly; `trust-constr` is stopped on the same gap by a callback, with its native criteria disabled.
+
+The table below reports the results in [`benchmark_1e-5.log`](benchmarks/benchmark_1e-5.log). Each row aggregates the six test problems and ten starting points, showing solved counts and median/average wall-clock times.
+
+| dimension  |  trust solved | trust median (s) | trust average (s) |  fpbvi solved | fpbvi median (s) | fpbvi average (s) |
+| ---------- | ------------: | ---------------: | ----------------: | ------------: | ---------------: | ----------------: |
+| 1x2        |         60/60 |           0.0150 |            0.0154 |         60/60 |           0.0038 |            0.0044 |
+| 1x5        |         60/60 |           0.0247 |            0.0241 |         60/60 |           0.0062 |            0.0060 |
+| 1x10       |         60/60 |           0.0338 |            0.0327 |         60/60 |           0.0100 |            0.0095 |
+| 1x20       |         60/60 |           0.0398 |            0.0467 |         60/60 |           0.0162 |            0.0179 |
+| 1x50       |         59/60 |           0.0639 |            0.0946 |         60/60 |           0.0353 |            0.0354 |
+| 1x100      |         60/60 |           0.3215 |            0.8343 |         60/60 |           0.1166 |            0.1117 |
+| 1x200      |         49/60 |           1.0612 |            9.4262 |         60/60 |           1.1172 |            1.0738 |
+| 2x2        |         60/60 |           0.0197 |            0.0201 |         60/60 |           0.0050 |            0.0050 |
+| 2x5        |         60/60 |           0.0415 |            0.0385 |         60/60 |           0.0098 |            0.0099 |
+| 2x10       |         60/60 |           0.0621 |            0.0638 |         60/60 |           0.0175 |            0.0160 |
+| 2x20       |         60/60 |           0.0827 |            0.0864 |         60/60 |           0.0277 |            0.0252 |
+| 2x50       |         60/60 |           0.4160 |            0.5720 |         60/60 |           0.0999 |            0.0976 |
+| 2x100      |         60/60 |           1.3315 |            2.1316 |         60/60 |           0.8982 |            0.9212 |
+| 5x2        |         60/60 |           0.0267 |            0.0303 |         60/60 |           0.0062 |            0.0070 |
+| 5x5        |         60/60 |           0.0963 |            0.1037 |         60/60 |           0.0158 |            0.0186 |
+| 5x10       |         60/60 |           0.1772 |            0.3179 |         60/60 |           0.0336 |            0.0340 |
+| 5x20       |         60/60 |           0.9797 |            1.1110 |         60/60 |           0.0935 |            0.1073 |
+| 10x2       |         60/60 |           0.0628 |            0.0645 |         60/60 |           0.0084 |            0.0121 |
+| 10x5       |         60/60 |           0.2356 |            0.4273 |         60/60 |           0.0384 |            0.0429 |
+| 10x10      |         60/60 |           1.6578 |            5.7692 |         60/60 |           0.0929 |            0.1115 |
+| 10x20      |         50/60 |           2.6423 |            7.9115 |         60/60 |           0.7367 |            1.0876 |
+| 20x2       |         60/60 |           0.1061 |            0.1163 |         60/60 |           0.0163 |            0.0227 |
+| 20x5       |         59/60 |           1.5023 |            1.8424 |         60/60 |           0.1090 |            0.1794 |
+| 20x10      |         50/60 |           4.1188 |           20.0608 |         60/60 |           0.5331 |            0.9301 |
+| 50x2       |         50/60 |           0.4728 |            1.1005 |         60/60 |           0.0861 |            0.1088 |
+| 100x2      |         50/60 |           2.2445 |            3.5602 |         60/60 |           0.7222 |            0.9922 |
+| **all 26** | **1507/1560** |       **0.1261** |        **2.1462** | **1560/1560** |       **0.0311** |        **0.2303** |
+
+`fpbvi-auto` solved all 1560 runs; `trust-constr` solved 1507/1560 (96.6%). The overall median wall-clock times are 0.031 s for `fpbvi-auto` and 0.126 s for `trust-constr`. Thus `fpbvi-auto` is about 4.06× faster in median, and its advantage generally grows with dimension.
+
+Furthermore, `fpbvi-auto` is also tested with a tighter `gap_tol=1e-8` setting on these minimization problems, where it reaches the target gap on all 2,080 runs over 208 configurations. The results are presented in [`fpbvi_1e-8.log`](benchmarks/fpbvi_1e-8.log).
 
 ## Citation
 

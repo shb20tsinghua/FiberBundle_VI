@@ -1,7 +1,7 @@
 """Bit-identical reimplementation of ``scipy.optimize.elementwise.find_root``.
 
-The efficient (barrier-problem) corrector of ``FP_VI`` needs the scalar ``v``
-that solves ``sum_i tau[j, i] / (r_difference[j, i] + v) = 1`` for every simplex
+The barrier corrector needs the scalar ``v``
+that solves ``sum_i tau[j, i] / (reduced[j, i] + v) = 1`` for every simplex
 block ``j``.  This module reproduces the SciPy routine exactly (same algorithm,
 operations and tolerances), so the roots are bit-identical. It is used only
 because it makes the solver about twice as fast as calling
@@ -23,9 +23,10 @@ _MAX_ITERATIONS = int(np.log2(_FLOAT_INFO.max) - np.log2(_FLOAT_INFO.smallest_no
 _INITIAL_PARAMETER = 0.5
 
 
-def _barrier_equation(v: FloatArray, r_difference: FloatArray, tau: FloatArray) -> FloatArray:
-    """Return ``f_j(v) = sum_i tau[j, i] / (r_difference[j, i] + v) - 1``."""
-    return (tau / (r_difference + v[:, None])).sum(axis=-1) - 1
+def _barrier_equation(v: FloatArray, reduced: FloatArray,
+                      tau: FloatArray) -> FloatArray:
+    """Return ``f_j(v) = sum_i tau[j, i] / (reduced[j, i] + v) - 1``."""
+    return (tau / (reduced + v[:, None])).sum(axis=-1) - 1
 
 
 def _bracket_update(x1, f1, x2, f2):
@@ -40,7 +41,8 @@ def _bracket_update(x1, f1, x2, f2):
         best[same_sign] = np.nan
         stop |= same_sign
 
-    invalid = (~(np.isfinite(x1) & np.isfinite(x2)) | (np.isnan(f1) & np.isnan(f2))) & ~stop
+    invalid = (~(np.isfinite(x1) & np.isfinite(x2)) |
+               (np.isnan(f1) & np.isnan(f2))) & ~stop
     if invalid.any():
         best[invalid] = np.nan
         stop |= invalid
@@ -51,10 +53,11 @@ def _bracket_update(x1, f1, x2, f2):
     return stop, best, width, tolerance
 
 
-def find_root_isum(r_difference: FloatArray, tau: FloatArray, tau_isum: FloatArray) -> FloatArray:
-    """Solve ``sum_i tau[j, i] / (r_difference[j, i] + v) = 1`` for every row ``j``.
+def find_root_isum(reduced: FloatArray, tau: FloatArray,
+                   tau_isum: FloatArray) -> FloatArray:
+    """Solve ``sum_i tau[j, i] / (reduced[j, i] + v) = 1`` for every row ``j``.
 
-    ``r_difference`` and ``tau`` have shape ``(m, n)``; ``tau_isum`` is the
+    ``reduced`` and ``tau`` have shape ``(m, n)``; ``tau_isum`` is the
     ``(m,)`` right end of the bracket.  Returns the ``(m,)`` roots.  The result
     is bit-identical to ``scipy.optimize.elementwise.find_root`` used on the
     same scalar equation.
@@ -62,14 +65,15 @@ def find_root_isum(r_difference: FloatArray, tau: FloatArray, tau_isum: FloatArr
     # The equation is evaluated at both bracket ends, where it can be infinite;
     # this is expected and handled by the bracketing logic.
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        return _find_root_isum(r_difference, tau, tau_isum)
+        return _find_root_isum(reduced, tau, tau_isum)
 
 
-def _find_root_isum(r_difference: FloatArray, tau: FloatArray, tau_isum: FloatArray) -> FloatArray:
+def _find_root_isum(reduced: FloatArray, tau: FloatArray,
+                    tau_isum: FloatArray) -> FloatArray:
     """Implementation of :func:`find_root_isum` (see there for the contract)."""
-    count = r_difference.shape[0]
+    count = reduced.shape[0]
     active = np.arange(count)
-    r, t = r_difference, tau
+    r, t = reduced, tau
 
     x1 = np.zeros(count)
     x2 = tau_isum.copy()
@@ -121,12 +125,13 @@ def _find_root_isum(r_difference: FloatArray, tau: FloatArray, tau_isum: FloatAr
         parameter = np.full(active.size, 0.5)
         if interpolate.any():
             alpha = (x3 - x1) / (x2 - x1)
-            f1_i, f2_i, f3_i, alpha_i = f1[interpolate], f2[interpolate], f3[interpolate], alpha[interpolate]
-            parameter[interpolate] = (
-                f1_i / (f1_i - f2_i) * f3_i / (f3_i - f2_i)
-                - alpha_i * f1_i / (f3_i - f1_i) * f2_i / (f2_i - f3_i)
-            )
-        parameter = np.clip(parameter, 0.5 * tolerance / width, 1 - 0.5 * tolerance / width)
+            f1_i, f2_i, f3_i, alpha_i = f1[interpolate], f2[interpolate], f3[
+                interpolate], alpha[interpolate]
+            parameter[interpolate] = (f1_i / (f1_i - f2_i) * f3_i / (f3_i - f2_i) -
+                                      alpha_i * f1_i / (f3_i - f1_i) * f2_i /
+                                      (f2_i - f3_i))
+        parameter = np.clip(parameter, 0.5 * tolerance / width,
+                            1 - 0.5 * tolerance / width)
 
     if active.size:
         roots[active] = best

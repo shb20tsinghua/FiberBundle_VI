@@ -9,11 +9,6 @@ venv/
 # Test caches
 .pytest_cache/
 
-# Per-run iteration traces saved by redirecting `python main.py --verbose`.
-# The per-instance experiment logs under data/singlelevel_derivfree/,
-# data/singlelevel_derivbased/ and data/twolevel_derivbased/ are tracked.
-data/record.log
-
 # OS / editor files
 .DS_Store
 Thumbs.db
