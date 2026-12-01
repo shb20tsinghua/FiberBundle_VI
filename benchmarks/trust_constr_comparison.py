@@ -47,7 +47,7 @@ DOMAINS = [(m, n) for m in [1, 2, 5, 10, 20, 50, 100]
            for n in [2, 5, 10, 20, 50, 100, 200] if m * n <= 200]
 N_STARTS = 10
 OPT_TOL = 1e-5
-MAXITER = 2000
+MAXITER = 1000
 FEAS_TOL = 1e-6  # feasibility tolerance for trust-constr only
 METHODS = ["trust-constr", "fpbvi-auto"]
 

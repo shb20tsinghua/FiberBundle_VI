@@ -96,10 +96,10 @@ def make_grad_F(dimension=DIMENSION, grad_problem=GRAD_PROBLEM,
     return oper, jac
 
 
-MODEL_CUSTOM = "custom_F"
-MODEL_NN = "nn_F"
-MODEL_PAYOFF = "payoff_F"
-MODEL_GRAD = "grad_F"
+MODEL_CUSTOM = "custom F"
+MODEL_NN = "neural-network F"
+MODEL_PAYOFF = "payoff-tensor F"
+MODEL_GRAD = "gradient-field F"
 MODEL = MODEL_PAYOFF  # selected operator: MODEL_CUSTOM, MODEL_NN, MODEL_PAYOFF or MODEL_GRAD
 
 CORRECTOR = "auto"  # "auto", "kkt" or "barr"
@@ -159,7 +159,8 @@ def plot_overview():
 
     fig, ax = plt.subplots(figsize=(6, 4), dpi=160)
     ax.semilogy(nits, gaps, color="#1f77b4", linewidth=1.6)
-    ax.set_title(f"{MODEL} on {DIMENSION[0]}×{DIMENSION[1]}")
+    ax.set_title(r"${\rm VI}(F,\Delta_n^m)$" +
+                 f"({DIMENSION[0]}×{DIMENSION[1]}) with {MODEL}")
     ax.set_xlabel("iteration")
     ax.set_ylabel("gap")
     ax.grid(True, which="both", alpha=0.25)

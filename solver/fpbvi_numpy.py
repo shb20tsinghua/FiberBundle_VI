@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.linalg import cho_factor, cho_solve
+from scipy.linalg import cho_factor, cho_solve, lu_factor, lu_solve
 from scipy.optimize import brentq
 from scipy.optimize.elementwise import find_root
 from .find_root_numpy import find_root_isum
@@ -82,17 +82,13 @@ class _PathController:
 
     def __init__(self, floor, tan0=0.1, tan_max=1.0, tan_min=1e-5, eta0=0.1,
                  eta_max=0.8, eta_min=1e-4, reg_max=10.0, reg_min=0.1, avoid_every=300):
-        self.tan0 = tan0
-        self.tan_max = tan_max
-        self.tan_min = tan_min
-        self.eta0 = eta0
-        self.eta_max = eta_max
-        self.eta_min = eta_min
-        self.reg_max = reg_max
-        self.reg_min = reg_min
+        self.tan0, self.tan_max, self.tan_min = tan0, tan_max, tan_min
+        self.eta0, self.eta_max, self.eta_min = eta0, eta_max, eta_min
+        self.reg_max, self.reg_min = reg_max, reg_min
         self.avoid_every = avoid_every
         self.res_floor = 1e-9
         self.tau_floor = min(1e-10, floor * 0.1)
+        self.pi_floor1, self.pi_floor2 = self.tau_floor * 1e-4, self.tau_floor * 1e-2
 
         self.tan = self.tan0
         self.eta = self.eta0
@@ -105,10 +101,12 @@ class _PathController:
         self.tan = self.eta * tan_len
         return self.eta
 
-    def update(self, ratio, res_after, nit, pi_new, reduced):
+    def update(self, ratio, res_after, nit, pi_new, reduced, tau_isum_new,
+               tau_check_new):
         """Update the step length and regularization from one iteration."""
-        corrupt = np.isnan(ratio) or pi_new.min() < self.tau_floor * min(
-            1e-3, 0.1 / reduced.max())
+        corrupt = np.isnan(ratio) or pi_new.min() < min(
+            self.pi_floor1, self.pi_floor2 / reduced.max()) or (tau_isum_new
+                                                                < tau_check_new).any()
         correct = res_after < self.res_floor
         accept = not corrupt and (ratio < 1.0 or correct)
         if accept:
@@ -123,8 +121,8 @@ class _PathController:
             self.tan *= tan_factor
             self.reg *= reg_factor
         else:
-            self.tan *= 0.2
-            self.reg *= 2.0
+            self.tan *= 0.5
+            self.reg *= 1.5
         self.reg = min(self.reg_max, max(self.reg_min, self.reg))
         avoid = corrupt or self.eta < self.eta_min or nit % self.avoid_every == 0
         if avoid:
@@ -162,6 +160,7 @@ class _PathEngine:
         self._identity = np.eye(self._n)[None, :, :]
         self._diagonal = np.diag_indices(self._mn)
         self._ones = np.ones(self._m)
+        self._index_mn = np.arange(self._mn)
         self._zeros = np.zeros(self._m)
         self._index_m = np.arange(self._m)
         if self._m == 1:
@@ -190,10 +189,11 @@ class _PathEngine:
                     pi, tau_isum)
             except (np.linalg.LinAlgError, ValueError):
                 ratio, dsign, res_after = np.nan, 0, np.nan
-                reduced = np.ones(self._m)
+                reduced = self._ones
 
             accept, avoid = self._controller.update(ratio, res_after, nit, pi_new,
-                                                    reduced)
+                                                    reduced, tau_isum_new,
+                                                    tau_check_new)
             if accept:
                 pi, tau_isum, tau_check = pi_new, tau_isum_new, tau_check_new
             if avoid:
@@ -254,16 +254,16 @@ class _PathEngine:
                                          tau_isum.min() * 1e-2 / self._n))
         tau_isum = tau.sum(axis=-1)
         bundle_jacobian[self._diagonal] += np.repeat(tau_isum, self._n)
-        rhs = np.matvec(projector, regret).ravel()
-        direction_sign = np.linalg.slogdet(
-            bundle_jacobian)[0] if not enforce_decrease else 1.0
-        normal = bundle_jacobian.T.dot(bundle_jacobian)
-        normal[self._diagonal] += (self._controller.reg * tau_isum.sum() * 1e-6 *
-                                   np.diag(normal))
-        tangent = cho_solve(
-            cho_factor(normal, lower=True, check_finite=False, overwrite_a=True),
-            bundle_jacobian.T.dot(rhs), check_finite=False,
-            overwrite_b=True).reshape(self._m, self._n)
+        rhs = np.matvec(projector, reduced).ravel()
+        if enforce_decrease:
+            direction_sign = 1
+            tangent = np.linalg.solve(bundle_jacobian, rhs).reshape(self._m, self._n)
+        else:
+            lu, pivots = lu_factor(bundle_jacobian, check_finite=False)
+            direction_sign = np.prod(np.sign(
+                np.diagonal(lu))) * (-1)**np.count_nonzero(pivots != self._index_mn)
+            tangent = lu_solve((lu, pivots), rhs,
+                               check_finite=False).reshape(self._m, self._n)
         tangent -= np.vecdot(pi, tangent)[:, None]
         return tangent, tau, direction_sign
 
@@ -282,9 +282,7 @@ class _PathEngine:
             product = (pi_regret - tau / pi_regret).ravel()
             res_regu = np.sqrt(product.dot(product))
         normal = (bundle_jacobian.T * weight.ravel()[None, :]).dot(bundle_jacobian)
-        normal[self._diagonal] += self._controller.reg * min(
-            1.0,
-            res_regu * tau_isum.sum() / self._mn)
+        normal[self._diagonal] += self._controller.reg * min(1.0, res_regu / self._mn)
         normal_rhs = bundle_jacobian.T.dot(rhs)
         try:
             step = cho_solve(cho_factor(normal, lower=True, check_finite=False),
