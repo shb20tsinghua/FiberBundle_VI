@@ -6,10 +6,15 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 Reference implementation of the *fixed-point bundle* predictor–corrector path-following method:
+
 - A general-purpose solver for variational inequalities on the product of simplices, $\mathrm{VI}(F,\Delta_n^m)$, including the Nash equilibrium problem of $m$-player $n$-action general-sum games.
 - The method requires no monotonicity or other structural assumptions: it performs path-following on a fiber bundle from an arbitrary starting point, detects and avoids singularities, and guarantees global linear convergence.
+- The solver supports derivative-free mode, which requires only a value function `value(x) -> F`, and derivative-based mode, which additionally requires an operator Jacobian function `Jaco(x) -> JF`.
 
-The solver supports derivative-free mode, which requires only a value function `value(x) -> F`, and derivative-based mode, which additionally requires an operator Jacobian function `Jaco(x) -> JF`.
+Applications of the solver:
+
+- Variational inequalities provide a general framework for finding equilibria of vector fields. An equilibrium can occur where the vector field vanishes or, under constraints, where the field points outward at the boundary, so that no further movement in that direction is possible. This framework also captures fixed points of continuous maps on compact convex sets and, in particular, Nash equilibria in game theory.
+- The solver acts directly on products of simplices, $\Delta_n^m$. Variational inequalities on general polytopes or compact convex sets can be brought into this form by a suitable transformation, applied in user-defined preprocessing.
 
 The repository contains two experiment families:
 
@@ -357,35 +362,35 @@ Both methods use the same gap optimality measure and stopping rule. `fpbvi_solve
 
 The table below reports the results in [`benchmark_1e-5.log`](benchmarks/benchmark_1e-5.log) and [`benchmark_1e-8.log`](benchmarks/benchmark_1e-8.log). Each row aggregates the six test problems and ten starting points, showing solved counts and median wall-clock times for both tolerances.
 
-| dimension | trust 1e-5 solved | trust 1e-5 median (s) | fpbvi 1e-5 solved | fpbvi 1e-5 median (s) | trust 1e-8 solved | trust 1e-8 median (s) | fpbvi 1e-8 solved | fpbvi 1e-8 median (s) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1x2 | 60/60 | 0.0147 | 60/60 | 0.0040 | 55/60 | 0.0253 | 60/60 | 0.0069 |
-| 1x5 | 60/60 | 0.0239 | 60/60 | 0.0079 | 60/60 | 0.0386 | 60/60 | 0.0114 |
-| 1x10 | 60/60 | 0.0346 | 60/60 | 0.0118 | 58/60 | 0.0598 | 60/60 | 0.0195 |
-| 1x20 | 60/60 | 0.0412 | 60/60 | 0.0183 | 57/60 | 0.0608 | 60/60 | 0.0248 |
-| 1x50 | 59/60 | 0.0722 | 60/60 | 0.0383 | 55/60 | 0.1314 | 60/60 | 0.0594 |
-| 1x100 | 60/60 | 0.3378 | 60/60 | 0.1019 | 53/60 | 0.4102 | 60/60 | 0.1517 |
-| 1x200 | 49/60 | 1.1000 | 60/60 | 0.9816 | 37/60 | 1.5717 | 60/60 | 1.4499 |
-| 2x2 | 60/60 | 0.0217 | 60/60 | 0.0060 | 52/60 | 0.0347 | 60/60 | 0.0082 |
-| 2x5 | 60/60 | 0.0496 | 60/60 | 0.0129 | 58/60 | 0.0630 | 60/60 | 0.0170 |
-| 2x10 | 60/60 | 0.0754 | 60/60 | 0.0204 | 52/60 | 0.1036 | 60/60 | 0.0249 |
-| 2x20 | 60/60 | 0.0953 | 60/60 | 0.0307 | 51/60 | 0.1993 | 60/60 | 0.0420 |
-| 2x50 | 60/60 | 0.4376 | 60/60 | 0.0760 | 34/60 | 1.9472 | 60/60 | 0.1280 |
-| 2x100 | 60/60 | 1.7206 | 60/60 | 0.9025 | 41/60 | 3.5710 | 60/60 | 1.2605 |
-| 5x2 | 60/60 | 0.0325 | 60/60 | 0.0078 | 50/60 | 0.0469 | 60/60 | 0.0117 |
-| 5x5 | 60/60 | 0.1075 | 60/60 | 0.0225 | 42/60 | 0.1924 | 60/60 | 0.0275 |
-| 5x10 | 60/60 | 0.2162 | 60/60 | 0.0340 | 25/60 | 1.1498 | 60/60 | 0.0503 |
-| 5x20 | 60/60 | 0.9816 | 60/60 | 0.1006 | 29/60 | 2.2804 | 60/60 | 0.1403 |
-| 10x2 | 60/60 | 0.0597 | 60/60 | 0.0101 | 43/60 | 0.0847 | 60/60 | 0.0163 |
-| 10x5 | 60/60 | 0.2359 | 60/60 | 0.0358 | 19/60 | 1.1278 | 60/60 | 0.0505 |
-| 10x10 | 55/60 | 1.6764 | 60/60 | 0.0789 | 20/60 | 4.2148 | 60/60 | 0.1232 |
-| 10x20 | 50/60 | 2.8256 | 60/60 | 0.6371 | 23/60 | 5.8127 | 60/60 | 0.8719 |
-| 20x2 | 60/60 | 0.1041 | 60/60 | 0.0186 | 31/60 | 0.5708 | 60/60 | 0.0290 |
-| 20x5 | 59/60 | 1.5305 | 60/60 | 0.0928 | 17/60 | 4.0568 | 60/60 | 0.1748 |
-| 20x10 | 40/60 | 5.6025 | 60/60 | 0.6784 | 12/60 | 16.0651 | 60/60 | 0.8947 |
-| 50x2 | 50/60 | 0.7551 | 60/60 | 0.0767 | 26/60 | 2.2778 | 60/60 | 0.1130 |
-| 100x2 | 50/60 | 2.6502 | 60/60 | 0.5332 | 25/60 | 8.2275 | 60/60 | 1.0703 |
-| **all 26** | **1492/1560** | **0.1298** | **1560/1560** | **0.0335** | **1025/1560** | **0.3097** | **1560/1560** | **0.0529** |
+| dimension  | trust 1e-5 solved | trust 1e-5 median (s) | fpbvi 1e-5 solved | fpbvi 1e-5 median (s) | trust 1e-8 solved | trust 1e-8 median (s) | fpbvi 1e-8 solved | fpbvi 1e-8 median (s) |
+| ---------- | ----------------- | --------------------- | ----------------- | --------------------- | ----------------- | --------------------- | ----------------- | --------------------- |
+| 1x2        | 60/60             | 0.0147                | 60/60             | 0.0040                | 55/60             | 0.0253                | 60/60             | 0.0069                |
+| 1x5        | 60/60             | 0.0239                | 60/60             | 0.0079                | 60/60             | 0.0386                | 60/60             | 0.0114                |
+| 1x10       | 60/60             | 0.0346                | 60/60             | 0.0118                | 58/60             | 0.0598                | 60/60             | 0.0195                |
+| 1x20       | 60/60             | 0.0412                | 60/60             | 0.0183                | 57/60             | 0.0608                | 60/60             | 0.0248                |
+| 1x50       | 59/60             | 0.0722                | 60/60             | 0.0383                | 55/60             | 0.1314                | 60/60             | 0.0594                |
+| 1x100      | 60/60             | 0.3378                | 60/60             | 0.1019                | 53/60             | 0.4102                | 60/60             | 0.1517                |
+| 1x200      | 49/60             | 1.1000                | 60/60             | 0.9816                | 37/60             | 1.5717                | 60/60             | 1.4499                |
+| 2x2        | 60/60             | 0.0217                | 60/60             | 0.0060                | 52/60             | 0.0347                | 60/60             | 0.0082                |
+| 2x5        | 60/60             | 0.0496                | 60/60             | 0.0129                | 58/60             | 0.0630                | 60/60             | 0.0170                |
+| 2x10       | 60/60             | 0.0754                | 60/60             | 0.0204                | 52/60             | 0.1036                | 60/60             | 0.0249                |
+| 2x20       | 60/60             | 0.0953                | 60/60             | 0.0307                | 51/60             | 0.1993                | 60/60             | 0.0420                |
+| 2x50       | 60/60             | 0.4376                | 60/60             | 0.0760                | 34/60             | 1.9472                | 60/60             | 0.1280                |
+| 2x100      | 60/60             | 1.7206                | 60/60             | 0.9025                | 41/60             | 3.5710                | 60/60             | 1.2605                |
+| 5x2        | 60/60             | 0.0325                | 60/60             | 0.0078                | 50/60             | 0.0469                | 60/60             | 0.0117                |
+| 5x5        | 60/60             | 0.1075                | 60/60             | 0.0225                | 42/60             | 0.1924                | 60/60             | 0.0275                |
+| 5x10       | 60/60             | 0.2162                | 60/60             | 0.0340                | 25/60             | 1.1498                | 60/60             | 0.0503                |
+| 5x20       | 60/60             | 0.9816                | 60/60             | 0.1006                | 29/60             | 2.2804                | 60/60             | 0.1403                |
+| 10x2       | 60/60             | 0.0597                | 60/60             | 0.0101                | 43/60             | 0.0847                | 60/60             | 0.0163                |
+| 10x5       | 60/60             | 0.2359                | 60/60             | 0.0358                | 19/60             | 1.1278                | 60/60             | 0.0505                |
+| 10x10      | 55/60             | 1.6764                | 60/60             | 0.0789                | 20/60             | 4.2148                | 60/60             | 0.1232                |
+| 10x20      | 50/60             | 2.8256                | 60/60             | 0.6371                | 23/60             | 5.8127                | 60/60             | 0.8719                |
+| 20x2       | 60/60             | 0.1041                | 60/60             | 0.0186                | 31/60             | 0.5708                | 60/60             | 0.0290                |
+| 20x5       | 59/60             | 1.5305                | 60/60             | 0.0928                | 17/60             | 4.0568                | 60/60             | 0.1748                |
+| 20x10      | 40/60             | 5.6025                | 60/60             | 0.6784                | 12/60             | 16.0651               | 60/60             | 0.8947                |
+| 50x2       | 50/60             | 0.7551                | 60/60             | 0.0767                | 26/60             | 2.2778                | 60/60             | 0.1130                |
+| 100x2      | 50/60             | 2.6502                | 60/60             | 0.5332                | 25/60             | 8.2275                | 60/60             | 1.0703                |
+| **all 26** | **1492/1560**     | **0.1298**            | **1560/1560**     | **0.0335**            | **1025/1560**     | **0.3097**            | **1560/1560**     | **0.0529**            |
 
 `fpbvi-auto` solved all 1,560 runs at both tolerances. `trust-constr` solved 1492/1560 (95.6%) at `1e-5` and 1025/1560 (65.7%) at `1e-8`. The overall median wall-clock times are 0.0335 s versus 0.1298 s at `1e-5` (about 3.9× faster for `fpbvi-auto`), and 0.0529 s versus 0.3097 s at `1e-8` (about 5.9× faster).
 
