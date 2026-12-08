@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from builtin_models import grad_F, nn_F, payoff_F
-from solver import fpbvi_solve
+from fiberbundle_vi import fpbvi_solve
 
 # ------------------------------------------------------------ experiment setup
 # Edit these constants to configure the single experiment run by ``main()``.

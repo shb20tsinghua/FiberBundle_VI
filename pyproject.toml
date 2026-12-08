@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fiberbundle-vi"
+version = "0.3.0"
+description = "Predictor-corrector path-following solver for variational inequalities on the product of simplices"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Hongbo Sun" }]
+keywords = [
+    "variational inequalities",
+    "Nash equilibrium",
+    "game theory",
+    "path-following",
+    "predictor-corrector",
+    "fiber bundle",
+    "interior-point methods",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy>=2.2",
+    "scipy>=1.15",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+plot = ["matplotlib>=3.8"]
+
+[project.urls]
+Homepage = "https://github.com/shb20tsinghua/FiberBundle_VI"
+Repository = "https://github.com/shb20tsinghua/FiberBundle_VI"
+Issues = "https://github.com/shb20tsinghua/FiberBundle_VI/issues"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+packages = ["fiberbundle_vi"]

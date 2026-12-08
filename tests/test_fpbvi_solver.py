@@ -13,19 +13,13 @@ The suite is self-contained (no conftest.py helpers) and covers
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-from solver import fpbvi_solve  # noqa: E402
-from solver.fpbvi_numpy import _DerivFreeWrapper, _PathController, _PathEngine  # noqa: E402
+from fiberbundle_vi import fpbvi_solve
+from fiberbundle_vi.fpbvi_solver import (_DerivFreeWrapper, _PathController,
+                                         _PathEngine)
 
 
 # --------------------------------------------------------------------- models
@@ -248,3 +242,13 @@ def test_deriv_free_wrapper_is_exact_for_linear_operators(shape):
         assert jacobian.shape == shape + shape
         assert_allclose(jacobian.reshape(dim, dim), A, rtol=1e-8, atol=1e-8)
         assert wrapper.n_updates == step
+
+
+# ------------------------------------------------------------------- packaging
+def test_version_matches_installed_metadata():
+    """``__version__`` must equal the installed distribution metadata."""
+    from importlib.metadata import version
+
+    import fiberbundle_vi
+
+    assert fiberbundle_vi.__version__ == version("fiberbundle-vi")

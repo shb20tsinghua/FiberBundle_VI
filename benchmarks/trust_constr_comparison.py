@@ -39,7 +39,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
-from solver import fpbvi_solve  # noqa: E402
+from fiberbundle_vi import fpbvi_solve  # noqa: E402
 from builtin_models import MINIMIZATION_PROBLEMS, grad_F  # noqa: E402
 
 # -------------------------------------------------------------------- settings

@@ -15,3 +15,8 @@ Thumbs.db
 desktop.ini
 .idea/
 .vscode/
+
+# Build outputs
+dist/
+build/
+*.egg-info/

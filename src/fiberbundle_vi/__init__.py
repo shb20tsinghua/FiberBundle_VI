@@ -6,6 +6,8 @@ predictor-corrector path-following iteration. The operator interface is either
 Jacobian (``jac=Jaco``), or a value function alone (``jac=None`` or
 ``jac=False``, derivative-free mode with an internal Broyden approximation).
 """
-from .fpbvi_numpy import fpbvi_solve
+from .fpbvi_solver import fpbvi_solve
 
-__all__ = ["fpbvi_solve"]
+__version__ = "0.3.0"
+
+__all__ = ["fpbvi_solve", "__version__"]

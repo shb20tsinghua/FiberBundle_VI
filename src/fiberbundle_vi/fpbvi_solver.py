@@ -18,7 +18,7 @@ import numpy as np
 from scipy.linalg import cho_factor, cho_solve, lu_factor, lu_solve
 from scipy.optimize import brentq
 from scipy.optimize.elementwise import find_root
-from .find_root_numpy import find_root_isum
+from .find_root_scipy import find_root_isum
 
 # Iteration-trace layout (printed by ``fpbvi_solve`` when ``verbose=True``).
 _RECORD_COLUMNS = ("nit", "gap", "barrier_sum", "G_norm", "d_sign", "ratio", "accept",
