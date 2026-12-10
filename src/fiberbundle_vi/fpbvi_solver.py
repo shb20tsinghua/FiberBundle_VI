@@ -26,6 +26,11 @@ _RECORD_COLUMNS = ("nit", "gap", "barrier_sum", "G_norm", "d_sign", "ratio", "ac
 _INT_COLUMNS = frozenset(("nit", "d_sign", "accept", "avoid_n"))
 _SUMMARY_COLUMNS = ("nit", "gap", "barrier_sum", "G_norm", "avoid_n")
 
+_EPS = np.finfo(float).eps
+_ROUNDOFF = 64.0 * _EPS
+_TINY = np.finfo(float).tiny
+_EPS_SQUARE = _EPS * _EPS
+
 
 @dataclass
 class _Record:
@@ -68,6 +73,8 @@ class _PathController:
 
     Parameters
     ----------
+    size : int
+        Total dimension ``m * n``.
     tan0, tan_max, tan_min : float
         Initial, maximum and minimum tangent step length.
     eta0, eta_max, eta_min : float
@@ -76,24 +83,31 @@ class _PathController:
         Upper and lower bounds of the corrector regularization multiplier.
     avoid_every : int
         Force avoidance every this many iterations.
-    floor : float
-        Lower bound on numerical quantities approaching zero.
     """
 
-    def __init__(self, floor, tan0=0.1, tan_max=1.0, tan_min=1e-5, eta0=0.1,
-                 eta_max=0.8, eta_min=1e-4, reg_max=10.0, reg_min=0.1, avoid_every=300):
+    def __init__(self, size, tan0=0.1, tan_max=1.0, tan_min=1e-5, eta0=0.1, eta_max=0.8,
+                 eta_min=1e-4, reg_max=10.0, reg_min=0.1, avoid_every=300):
         self.tan0, self.tan_max, self.tan_min = tan0, tan_max, tan_min
         self.eta0, self.eta_max, self.eta_min = eta0, eta_max, eta_min
         self.reg_max, self.reg_min = reg_max, reg_min
         self.avoid_every = avoid_every
-        self.res_floor = 1e-9
-        self.tau_floor = min(1e-10, floor * 0.1)
-        self.pi_floor1, self.pi_floor2 = self.tau_floor * 1e-4, self.tau_floor * 1e-2
+        self._res_floor = _ROUNDOFF * np.sqrt(size)
+        self.scale = 1.0
+        self.res_floor = self.scale * self._res_floor
+        self.tau_floor = _ROUNDOFF
+        self.offbundle_tol = np.sqrt(_ROUNDOFF)
 
         self.tan = self.tan0
         self.eta = self.eta0
         self.reg = 1.0
         self.avoided = 0
+
+    def update_scale(self, values):
+        """Raise the characteristic scale if the operator grew at ``values``."""
+        magnitude = np.abs(values).max()
+        if np.isfinite(magnitude) and magnitude > self.scale:
+            self.scale = magnitude
+            self.res_floor = self.scale * self._res_floor
 
     def propose_eta(self, tan_len):
         """Choose the next barrier reduction from the tangent length."""
@@ -101,14 +115,17 @@ class _PathController:
         self.tan = self.eta * tan_len
         return self.eta
 
-    def update(self, ratio, res_after, nit, pi_new, reduced, tau_isum_new,
-               tau_check_new):
+    def update(self, ratio, res_after, nit, pi_new, tau_isum_new, tau_check_new,
+               tau_check):
         """Update the step length and regularization from one iteration."""
-        corrupt = np.isnan(ratio) or pi_new.min() < min(
-            self.pi_floor1, self.pi_floor2 / reduced.max()) or (tau_isum_new
-                                                                < tau_check_new).any()
+        finite = np.isfinite(ratio) and np.isfinite(pi_new).all() and np.isfinite(
+            tau_isum_new).all() and np.isfinite(tau_check_new).all()
+        off_bundle = (tau_isum_new - tau_check_new
+                      < -self.offbundle_tol * np.abs(tau_isum_new)).any()
+        corrupt = (not finite) or off_bundle
         correct = res_after < self.res_floor
-        accept = not corrupt and (ratio < 1.0 or correct)
+        accept = not corrupt and (ratio < 1.0 or
+                                  (correct and tau_check_new.max() < tau_check.max()))
         if accept:
             if ratio < 0.1:
                 tan_factor, reg_factor = 2.0, 0.5
@@ -183,17 +200,17 @@ class _PathEngine:
         self._use_kkt_corrector = corrector != "barr"
         tau_isum, tau_check = _INITIAL_BARRIER_SUM * np.ones(self._m), np.ones(self._m)
         for nit in range(1, maxnit + 1):
-            pi_new = pi
+            pi_new, tau_isum_new, tau_check_new = pi, tau_isum, tau_check
+            dsign, ratio, res_after = 0, np.nan, np.nan
             try:
-                pi_new, tau_isum_new, tau_check_new, dsign, ratio, res_after, reduced = self._predictor_corrector(
+                pi_new, tau_isum_new, tau_check_new, dsign, ratio, res_after = self._predictor_corrector(
                     pi, tau_isum)
             except (np.linalg.LinAlgError, ValueError):
-                ratio, dsign, res_after = np.nan, 0, np.nan
-                reduced = self._ones
+                pass
 
             accept, avoid = self._controller.update(ratio, res_after, nit, pi_new,
-                                                    reduced, tau_isum_new,
-                                                    tau_check_new)
+                                                    tau_isum_new, tau_check_new,
+                                                    tau_check)
             if accept:
                 pi, tau_isum, tau_check = pi_new, tau_isum_new, tau_check_new
             if avoid:
@@ -221,14 +238,20 @@ class _PathEngine:
     def _avoid_singularity(self, tau_isum, tau_check):
         """Redistribute the barrier mass away from a singular point."""
         weights = np.random.dirichlet(self._ones)
-        tau_sum_max = _SINGULARITY_INFLATION * tau_isum.sum()
-        return weights * (
-            (1 - _AVOIDANCE_TOLERANCE) * tau_sum_max -
-            tau_check.sum()) + tau_check + _AVOIDANCE_TOLERANCE / self._m * tau_sum_max
+        tau_sum, tau_check_sum = tau_isum.sum(), tau_check.sum()
+        tau_sum_max = _SINGULARITY_INFLATION * tau_sum
+        if tau_sum > 1e4 * tau_check_sum:
+            tau_isum_new = tau_check.copy()
+        else:
+            tau_isum_new = weights * (
+                (1 - _AVOIDANCE_TOLERANCE) * tau_sum_max - tau_check_sum
+            ) + tau_check + _AVOIDANCE_TOLERANCE / self._m * tau_sum_max
+        return tau_isum_new
 
     def _evaluate_state(self, pi, value_only=False):
         """Evaluate ``F``, the gaps and the bundle Jacobian at ``pi``."""
         values, jacobian = self._value_Jaco(pi)
+        self._controller.update_scale(values)
         reduced = values - values.min(axis=-1, keepdims=True)
         tau_check = np.vecdot(pi, reduced, axis=-1)
         projector = self._identity - pi[:, None, :]
@@ -250,8 +273,8 @@ class _PathEngine:
         values, reduced, tau_check, projector, bundle_jacobian = self._evaluate_state(
             pi)
         regret = reduced + (tau_isum - tau_check)[:, None]
-        tau = (pi * regret).clip(min=min(self._controller.tau_floor,
-                                         tau_isum.min() * 1e-2 / self._n))
+        tau = (pi * regret).clip(min=self._controller.tau_floor *
+                                 tau_isum.clip(min=_TINY)[:, None])
         tau_isum = tau.sum(axis=-1)
         bundle_jacobian[self._diagonal] += np.repeat(tau_isum, self._n)
         rhs = np.matvec(projector, reduced).ravel()
@@ -329,13 +352,7 @@ class _PathEngine:
                              pi_new * values - tau_new).ravel()
         res_after = np.sqrt(residual.dot(residual))
         ratio = res_after / res_before
-        return pi_new, tau_new.sum(axis=-1), tau_check, dsign, ratio, res_after, reduced
-
-
-# Defaults of the derivative-free wrapper.
-_DEFAULT_REL_STEP = 1e-6
-_DEFAULT_REFRESH_EVERY = 200
-_MIN_STEP_NORM_SQUARED = 1e-14
+        return pi_new, tau_new.sum(axis=-1), tau_check, dsign, ratio, res_after
 
 
 class _DerivFreeWrapper:
@@ -358,8 +375,7 @@ class _DerivFreeWrapper:
         updates; prevents drift. ``0`` disables re-initialization.
     """
 
-    def __init__(self, oper, rel_step=_DEFAULT_REL_STEP,
-                 refresh_every=_DEFAULT_REFRESH_EVERY):
+    def __init__(self, oper, rel_step=1e-6, refresh_every=200):
         self.oper = oper
         self.rel_step = rel_step
         self.refresh_every = refresh_every
@@ -388,7 +404,6 @@ class _DerivFreeWrapper:
 
     def value_Jaco(self, x):
         """Return ``F(x)`` and the current Broyden approximation of ``JF(x)``."""
-        x = np.asarray(x)
         shape = x.shape
         x_flat = x.ravel()
         F = self.oper(x)
@@ -398,10 +413,10 @@ class _DerivFreeWrapper:
             self._init_B(x, F)
         else:
             s = x_flat - self.x_prev
-            s_norm2 = s @ s
-            if s_norm2 > _MIN_STEP_NORM_SQUARED:
+            s_norm2 = s.dot(s)
+            if s_norm2 > _EPS_SQUARE * max(1.0, x_flat.dot(x_flat)):
                 y = F_flat - self.F_prev
-                self.B += np.outer(y - self.B @ s, s) / s_norm2
+                self.B += np.outer(y - self.B.dot(s), s) / s_norm2
                 self.n_updates += 1
                 if self.refresh_every and self.n_updates >= self.refresh_every:
                     self._init_B(x, F)
@@ -412,7 +427,7 @@ class _DerivFreeWrapper:
         return F, self.B.reshape(shape + shape)
 
 
-def fpbvi_solve(oper, pi0, jac=None, gap_tol=1e-5, corrector='auto', maxnit=5000,
+def fpbvi_solve(oper, pi0, jac=None, gap_tol=1e-8, corrector='auto', maxnit=5000,
                 verbose=False, print_preci=6):
     """Run the path-following iteration.
 
@@ -513,7 +528,7 @@ def fpbvi_solve(oper, pi0, jac=None, gap_tol=1e-5, corrector='auto', maxnit=5000
 
     if verbose:
         print(_format_header(print_preci), end="", flush=True)
-    path_controller = _PathController(floor=gap_tol / pi0.size)
+    path_controller = _PathController(size=pi0.size)
     solution, info = _PathEngine(value_Jaco, path_controller)._follow_path(
         pi0, gap_tol, corrector, maxnit, verbose, print_preci)
     if scale != 1.0:

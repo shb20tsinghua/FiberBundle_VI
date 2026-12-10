@@ -8,6 +8,6 @@ Jacobian (``jac=Jaco``), or a value function alone (``jac=None`` or
 """
 from .fpbvi_solver import fpbvi_solve
 
-__version__ = "0.3.0"
+__version__ = "1.0.0"
 
 __all__ = ["fpbvi_solve", "__version__"]

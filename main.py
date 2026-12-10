@@ -103,7 +103,7 @@ MODEL_GRAD = "gradient-field F"
 MODEL = MODEL_PAYOFF  # selected operator: MODEL_CUSTOM, MODEL_NN, MODEL_PAYOFF or MODEL_GRAD
 
 CORRECTOR = "auto"  # "auto", "kkt" or "barr"
-GAP_TOL = 1e-5  # required gap tolerance
+GAP_TOL = 1e-8  # required gap tolerance
 MAX_ITERATIONS = 5_000  # iteration limit
 PRINT_PRECISION = 6  # decimals in the printed trace
 VERBOSE = True  # print the iteration trace

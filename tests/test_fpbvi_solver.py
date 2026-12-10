@@ -74,8 +74,9 @@ def _make_linear_problem(m, n, seed=0):
 
 def _configured_engine(operator, pi0):
     """Initialise ``_PathEngine`` exactly as ``fpbvi_solve`` does, without iterating."""
-    engine = _PathEngine(operator.value_Jaco, _PathController(floor=1e-9))
-    engine._setup(np.asarray(pi0, dtype=float))
+    pi0 = np.asarray(pi0, dtype=float)
+    engine = _PathEngine(operator.value_Jaco, _PathController(pi0.size))
+    engine._setup(pi0)
     return engine
 
 
