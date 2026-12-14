@@ -2,16 +2,18 @@
 
 For every smooth test function ``f`` the benchmark solves
 
-    minimize f(z)   subject to   sum(z) = 1,  z >= 0,
+    minimize f(z)   subject to   sum_a z_{i,a} = 1,  z_{i,a} >= 0
+                                  for every block i,
 
 in two ways: with ``scipy.optimize.minimize(method="trust-constr")`` (analytic
 gradient, Hessian approximated with quasi-Newton updates), and with
-``fpbvi_solve`` on the variational inequality ``VI(grad f, Delta_n)`` in
-derivative-free mode.
+``fpbvi_solve`` on the variational inequality
+``VI(grad f, Delta_{n_1} x ... x Delta_{n_m})`` in derivative-free mode.
 
-Both solvers use the same optimality measure and stopping rule: the simplex gap
+Both solvers use the same optimality measure and stopping rule: the worst-block
+simplex gap
 
-    gap(z) = z^T grad f(z) - min_a (grad f(z))_a,
+    gap(z) = max_i [ z_i^T grad_i f(z) - min_a grad_{i,a} f(z) ],
 
 with tolerance ``OPT_TOL``. ``fpbvi_solve`` stops on this gap directly;
 ``trust-constr`` is run with its native stopping criteria disabled
@@ -40,10 +42,11 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
 from fiberbundle_vi import fpbvi_solve  # noqa: E402
+from fiberbundle_vi.fpbvi_solver import _BlockOperations  # noqa: E402
 from builtin_models import MINIMIZATION_PROBLEMS, grad_F  # noqa: E402
 
 # -------------------------------------------------------------------- settings
-DOMAINS = [(m, n) for m in [1, 2, 5, 10, 20, 50, 100]
+DOMAINS = [[n] * m for m in [1, 2, 5, 10, 20, 50, 100]
            for n in [2, 5, 10, 20, 50, 100, 200] if m * n <= 200]
 N_STARTS = 10
 OPT_TOL = 1e-5
@@ -54,14 +57,16 @@ METHODS = ["trust-constr", "fpbvi-auto"]
 # ------------------------------------------------------- optimality
 
 
-def gap_optimality(pi, values):
-    """Return the worst-row gap ``max_i (pi_i^T F_i - min_a F_{i,a})``."""
-    return np.max(np.vecdot(pi, values - values.min(axis=-1, keepdims=True), axis=-1))
+def gap_optimality(pi, values, blockop):
+    """Return the worst-block gap ``max_i (pi_i^T F_i - min_a F_{i,a})``."""
+    reduced = values - blockop.expand(blockop.min(values))
+    return np.max(blockop.dot(pi, reduced))
 
 
-def is_feasible(pi):
-    """Return whether every row of ``pi`` is feasible up to ``FEAS_TOL``."""
-    return (np.abs(pi.sum(axis=-1) - 1.0) <= FEAS_TOL).all() and (pi >= -FEAS_TOL).all()
+def is_feasible(pi, blockop):
+    """Return whether every block of ``pi`` is feasible up to ``FEAS_TOL``."""
+    return ((np.abs(blockop.sum(pi) - 1.0) <= FEAS_TOL).all() and
+            (pi >= -FEAS_TOL).all())
 
 
 # ---------------------------------------------------------------------- runners
@@ -69,25 +74,25 @@ class _ReachedGap(Exception):
     """Raised by the callback once the gap tolerance is reached."""
 
 
-def run_trust_constr(problem, x0, hess_free=True):
+def run_trust_constr(problem, x0, blockop, hess_free=True):
     """Solve one product-of-simplex instance with trust-constr."""
     fun_value, gradient, hessian = problem.fun, problem.grad, problem.hess
-    m, n = x0.shape
-    total = m * n
-    block_sum = np.eye(m).repeat(n, axis=1)
+    m, total = blockop.m, blockop.size
+    offsets = blockop.offsets
+    block_sum = np.zeros((m, total))
+    for i, (start, stop) in enumerate(zip(offsets[:-1], offsets[1:])):
+        block_sum[i, start:stop] = 1.0
     last = {"pi": np.array(x0, dtype=float), "nit": 0}
 
     def callback(xk, state=None):
-        last["pi"] = np.asarray(xk, dtype=float).reshape(m, n).copy()
         last["nit"] += 1
         if state is not None and hasattr(state, "grad"):
             oper_value = state.grad
         else:
             oper_value = gradient(xk)
-        pi = last["pi"]
-        if (is_feasible(pi) and
-                gap_optimality(pi,
-                               np.asarray(oper_value).reshape(m, n)) <= OPT_TOL):
+        if (is_feasible(xk, blockop) and
+                gap_optimality(xk, oper_value, blockop) <= OPT_TOL):
+            last["pi"] = xk.copy()
             raise _ReachedGap
 
     started = time.perf_counter()
@@ -99,42 +104,43 @@ def run_trust_constr(problem, x0, hess_free=True):
                                                  np.full(total, np.inf)),
             constraints=[LinearConstraint(block_sum, 1.0, 1.0)], callback=callback,
             options=dict(maxiter=MAXITER, gtol=0.0, xtol=0.0, barrier_tol=0.0))
-        pi, nit = result.x.reshape(m, n), int(result.nit)
+        pi, nit = result.x, result.nit
     except _ReachedGap:
         pi, nit = last["pi"], last["nit"]
     elapsed = time.perf_counter() - started
-    feasible = is_feasible(pi)
-    grad = gradient(pi.ravel()).reshape(m, n)
+    feasible = is_feasible(pi, blockop)
+    grad = gradient(pi)
     return dict(pi=pi, nit=nit, time=elapsed,
-                gap=gap_optimality(pi, grad) if feasible else np.inf, feasible=feasible)
+                gap=gap_optimality(pi, grad, blockop) if feasible else np.inf,
+                feasible=feasible)
 
 
-def run_fpbvi(problem, x0, corrector, hess_free=True):
-    """Solve one product-of-simplex instance by ``VI(grad f, Delta_n^m)``."""
-    m, n = x0.shape
+def run_fpbvi(problem, x0, corrector, blockop, hess_free=True):
+    """Solve one product-of-simplex instance by ``VI(grad f, Delta_{n_1} x ... x Delta_{n_m})``."""
     np.random.seed(0)
     started = time.perf_counter()
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
             io.StringIO()):
-        solution, info = fpbvi_solve(problem.grad, x0,
+        solution, info = fpbvi_solve(problem.grad, x0, blockop.dims,
                                      jac=False if hess_free else problem.hess,
                                      gap_tol=OPT_TOL, corrector=corrector,
                                      maxnit=MAXITER)
     elapsed = time.perf_counter() - started
     if solution is None:
-        return dict(pi=x0, nit=int(info[0]), time=elapsed, gap=np.inf, feasible=False)
-    pi = np.asarray(solution).reshape(m, n)
-    feasible = is_feasible(pi)
+        return dict(pi=x0, nit=info[0], time=elapsed, gap=np.inf, feasible=False)
+    pi = solution
+    feasible = is_feasible(pi, blockop)
     grad = problem.grad(pi)
-    return dict(pi=pi, nit=int(info[0]), time=elapsed,
-                gap=gap_optimality(pi, grad) if feasible else np.inf, feasible=feasible)
+    return dict(pi=pi, nit=info[0], time=elapsed,
+                gap=gap_optimality(pi, grad, blockop) if feasible else np.inf,
+                feasible=feasible)
 
 
-def run(method, problem, x0):
+def run(method, problem, x0, blockop):
     """Dispatch one run to the requested method."""
     if method == "trust-constr":
-        return run_trust_constr(problem, x0)
-    return run_fpbvi(problem, x0, corrector=method.split("-")[1])
+        return run_trust_constr(problem, x0, blockop)
+    return run_fpbvi(problem, x0, corrector=method.split("-")[1], blockop=blockop)
 
 
 def summarize(results):
@@ -157,24 +163,26 @@ def main():
     print(header)
     print(subheader)
     print("-" * len(header))
-    for m, n in DOMAINS:
-        for problem in [grad_F(name, m * n) for name in MINIMIZATION_PROBLEMS]:
-            starts = [
-                np.random.default_rng(index).dirichlet(np.ones(n), size=(m, ))
-                for index in range(N_STARTS)
-            ]
+    for dims in DOMAINS:
+        blockop = _BlockOperations(dims)
+        for problem in [grad_F(name, blockop.size) for name in MINIMIZATION_PROBLEMS]:
+            starts = []
+            for index in range(N_STARTS):
+                rng = np.random.default_rng(index)
+                starts.append(
+                    np.concatenate([rng.dirichlet(np.ones(n)) for n in blockop.dims]))
             results = {method: [] for method in METHODS}
             for x0 in starts:
                 for method in METHODS:
-                    results[method].append(run(method, problem, x0))
+                    results[method].append(run(method, problem, x0, blockop))
 
             fields = []
             for method in METHODS:
                 solved, elapsed, nit, median_opt = summarize(results[method])
-                fields.append(
-                    f" {solved:>2}/{len(results[method]):<2} {elapsed:>9.4f} {nit:>5d} {median_opt:>9.3e}"
-                )
-            print(f"{f'{m}x{n}':>7} {problem.name:<16}" + " |".join(fields), flush=True)
+                fields.append(f" {solved:>2}/{len(results[method]):<2}"
+                              f" {elapsed:>9.4f} {nit:>5d} {median_opt:>9.3e}")
+            label = f"{blockop.m}x{dims[0]}"
+            print(f"{label:>7} {problem.name:<16}" + " |".join(fields), flush=True)
 
 
 if __name__ == "__main__":

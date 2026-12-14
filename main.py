@@ -19,63 +19,58 @@ from fiberbundle_vi import fpbvi_solve
 # Edit these constants to configure the single experiment run by ``main()``.
 
 SEED = 0  # random seed of the operator and starting point
-DIMENSION = (16, 16)  # dimension (m, n) of the product-of-simplex domain
+DIMS = [16] * 16 + [10, 2]  # number of actions per player
+DIMS = np.asarray(DIMS, dtype=np.intp)
 DERIVATIVE_FREE = True  # use derivative-free mode
 
 
 class CustomOperator:
-    """F(x) = b + A x + x**2 / 2, with x flattened internally."""
+    """F(x) = b + A x + x**2 / 2."""
 
     def __init__(self, A, b):
         self.A, self.b = A, b
 
     def value(self, x):  # implement this for derivative-free mode
-        shape = x.shape
-        flat = x.ravel()
-        values = self.b + self.A @ flat + 0.5 * flat**2
-        return values.reshape(shape)
+        return self.b + self.A @ x + 0.5 * x**2
 
     def Jaco(self, x):  # implement this for derivative-based mode
-        shape = x.shape
-        flat = x.ravel()
         jacobian = self.A.copy()
-        jacobian[np.diag_indices_from(jacobian)] += flat
-        return jacobian.reshape(shape + shape)
+        jacobian[np.diag_indices_from(jacobian)] += x
+        return jacobian
 
 
-def make_custom_F(seed=SEED, dimension=DIMENSION, derivative_free=DERIVATIVE_FREE):
+def make_custom_F(seed=SEED, dimension=DIMS, derivative_free=DERIVATIVE_FREE):
     """Build the demo custom operator and its Jacobian mode."""
-    m, n = dimension
+    total = dimension.sum()
     np.random.seed(seed)
-    A = np.random.randn(m * n, m * n)
-    b = np.random.randn(m * n)
+    A = np.random.randn(total, total)
+    b = np.random.randn(total)
     operator_model = CustomOperator(A, b)
     oper = operator_model.value
     jac = operator_model.Jaco if not derivative_free else None
     return oper, jac
 
 
-HIDDEN_LAYERS = [DIMENSION[0] * DIMENSION[1]]  # nn_F hidden widths
+HIDDEN_LAYERS = [DIMS.sum()]  # nn_F hidden widths
 
 
-def make_nn_F(seed=SEED, dimension=DIMENSION, hidden_layers=HIDDEN_LAYERS,
+def make_nn_F(seed=SEED, dimension=DIMS, hidden_layers=HIDDEN_LAYERS,
               derivative_free=DERIVATIVE_FREE):
     """Build the neural-network operator and its Jacobian mode."""
-    m, n = dimension
-    operator_model = nn_F(seed, [m * n, *hidden_layers, m * n], 0)
+    total = dimension.sum()
+    operator_model = nn_F(seed, [total, *hidden_layers, total], 0)
     oper = operator_model.value if derivative_free else operator_model.value_Jaco
     jac = not derivative_free
     return oper, jac
 
 
-RANK = DIMENSION[0] * DIMENSION[1]  # payoff_F CP rank
+RANK = DIMS.sum()  # payoff_F CP rank
 
 
-def make_payoff_F(seed=SEED, dimension=DIMENSION, rank=RANK,
+def make_payoff_F(seed=SEED, dimension=DIMS, rank=RANK,
                   derivative_free=DERIVATIVE_FREE):
     """Build the payoff-tensor operator and its Jacobian mode."""
-    m, n = dimension
-    operator_model = payoff_F(seed, m, n, rank)
+    operator_model = payoff_F(seed, dimension, rank)
     oper = operator_model.value if derivative_free else operator_model.value_Jaco
     jac = not derivative_free
     return oper, jac
@@ -86,11 +81,10 @@ MINIMIZATION_PROBLEMS = ("rosenbrock", "dixon_price", "zakharov", "quadratic",
 GRAD_PROBLEM = "rosenbrock"  # grad_F problem name
 
 
-def make_grad_F(dimension=DIMENSION, grad_problem=GRAD_PROBLEM,
+def make_grad_F(dimension=DIMS, grad_problem=GRAD_PROBLEM,
                 derivative_free=DERIVATIVE_FREE):
     """Build a classical gradient-field operator and its Jacobian mode."""
-    m, n = dimension
-    operator_model = grad_F(grad_problem, m * n)
+    operator_model = grad_F(grad_problem, dimension.sum())
     oper = operator_model.grad
     jac = operator_model.hess if not derivative_free else None
     return oper, jac
@@ -111,7 +105,6 @@ VERBOSE = True  # print the iteration trace
 
 def run_instance(seed=SEED, model=MODEL, verbose=VERBOSE):
     """Build the configured operator, solve it, and return one result line."""
-    m, n = DIMENSION
     if model == MODEL_NN:
         oper, jac = make_nn_F(seed=seed)
     elif model == MODEL_PAYOFF:
@@ -122,9 +115,9 @@ def run_instance(seed=SEED, model=MODEL, verbose=VERBOSE):
         oper, jac = make_custom_F(seed=seed)
 
     np.random.seed(seed)
-    initial_point = np.random.dirichlet(np.ones(n), size=(m, ))
+    initial_point = np.concatenate([np.random.dirichlet(np.ones(n)) for n in DIMS])
 
-    solution, summary = fpbvi_solve(oper, initial_point, jac=jac, gap_tol=GAP_TOL,
+    solution, summary = fpbvi_solve(oper, initial_point, DIMS, jac=jac, gap_tol=GAP_TOL,
                                     corrector=CORRECTOR, maxnit=MAX_ITERATIONS,
                                     verbose=verbose, print_preci=PRINT_PRECISION)
     formatted = "|".join(
@@ -133,7 +126,7 @@ def run_instance(seed=SEED, model=MODEL, verbose=VERBOSE):
     return f"|{seed:^5d}|{repr(solution is not None):7}|{formatted}|\n"
 
 
-PLOT = False  # plot the configured run instead of printing it
+PLOT = False  # plot the convergence trace of the configured run
 PLOT_OUTPUT = Path(__file__).resolve().parent / "docs" / "overview.png"  # figure path
 
 
@@ -159,8 +152,9 @@ def plot_overview():
 
     fig, ax = plt.subplots(figsize=(6, 4), dpi=160)
     ax.semilogy(nits, gaps, color="#1f77b4", linewidth=1.6)
-    ax.set_title(r"${\rm VI}(F,\Delta_n^m)$" +
-                 f"({DIMENSION[0]}×{DIMENSION[1]}) with {MODEL}")
+    label = f"m={len(DIMS)}, sum(dims)={sum(DIMS)}"
+    ax.set_title(r"${\rm VI}(F,\Delta_{n_1}\times\cdots\times\Delta_{n_m})$" +
+                 f" ({label}) with {MODEL}")
     ax.set_xlabel("iteration")
     ax.set_ylabel("gap")
     ax.grid(True, which="both", alpha=0.25)

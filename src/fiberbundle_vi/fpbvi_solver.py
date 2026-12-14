@@ -1,13 +1,16 @@
-"""Predictor-corrector path-following solver for ``VI(F, Delta_n^m)``.
+"""Predictor-corrector path-following solver for ``VI(F, Delta_{n_1} x ... x Delta_{n_m})``.
 
 ``fpbvi_solve`` follows paths on the fixed-point bundle.  Derivative-free mode uses
 an internal Broyden approximation of the Jacobian.  The paper's notation is
-kept:
+used:
 
-* ``pi``      -- primal point, an ``(m, n)`` array with each row in ``Delta_n``;
-* ``tau``     -- barrier parameter, an ``(m, n)`` array (``tau_isum`` is its
-  row-sum vector);
-* ``F``       -- operator value, an ``(m, n)`` array;
+* ``dims``    -- block dimensions ``(n_1, ..., n_m)``; ``N = sum_i n_i``;
+* ``pi``      -- primal point, a ``(N,)`` array whose every block lies in
+  ``Delta_{n_i}``;
+* ``tau``     -- barrier parameter, a ``(N,)`` array (``tau_isum`` is its
+  block-sum vector, of shape ``(m,)``);
+* ``F``       -- operator value, a ``(N,)`` array;
+* ``JF``      -- operator Jacobian, an ``(N, N)`` array;
 * ``G``       -- fixed-point bundle residual.
 """
 from __future__ import annotations
@@ -16,9 +19,9 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve, lu_factor, lu_solve
-from scipy.optimize import brentq
-from scipy.optimize.elementwise import find_root
-from .find_root_scipy import find_root_isum
+
+from .block_operations import _BlockOperations
+from .deriv_free_wrapper import _DerivFreeWrapper
 
 # Iteration-trace layout (printed by ``fpbvi_solve`` when ``verbose=True``).
 _RECORD_COLUMNS = ("nit", "gap", "barrier_sum", "G_norm", "d_sign", "ratio", "accept",
@@ -29,7 +32,6 @@ _SUMMARY_COLUMNS = ("nit", "gap", "barrier_sum", "G_norm", "avoid_n")
 _EPS = np.finfo(float).eps
 _ROUNDOFF = 64.0 * _EPS
 _TINY = np.finfo(float).tiny
-_EPS_SQUARE = _EPS * _EPS
 
 
 @dataclass
@@ -74,7 +76,7 @@ class _PathController:
     Parameters
     ----------
     size : int
-        Total dimension ``m * n``.
+        Total dimension ``N = sum_i n_i``.
     tan0, tan_max, tan_min : float
         Initial, maximum and minimum tangent step length.
     eta0, eta_max, eta_min : float
@@ -82,7 +84,7 @@ class _PathController:
     reg_max, reg_min : float
         Upper and lower bounds of the corrector regularization multiplier.
     avoid_every : int
-        Force avoidance every this many iterations.
+        Force singularity avoidance every this many iterations.
     """
 
     def __init__(self, size, tan0=0.1, tan_max=1.0, tan_min=1e-5, eta0=0.1, eta_max=0.8,
@@ -115,8 +117,7 @@ class _PathController:
         self.tan = self.eta * tan_len
         return self.eta
 
-    def update(self, ratio, res_after, nit, pi_new, tau_isum_new, tau_check_new,
-               tau_check):
+    def update(self, ratio, res_after, nit, pi_new, tau_isum_new, tau_check_new):
         """Update the step length and regularization from one iteration."""
         finite = np.isfinite(ratio) and np.isfinite(pi_new).all() and np.isfinite(
             tau_isum_new).all() and np.isfinite(tau_check_new).all()
@@ -124,8 +125,7 @@ class _PathController:
                       < -self.offbundle_tol * np.abs(tau_isum_new)).any()
         corrupt = (not finite) or off_bundle
         correct = res_after < self.res_floor
-        accept = not corrupt and (ratio < 1.0 or
-                                  (correct and tau_check_new.max() < tau_check.max()))
+        accept = not corrupt and (ratio < 1.0 or correct)
         if accept:
             if ratio < 0.1:
                 tan_factor, reg_factor = 2.0, 0.5
@@ -155,47 +155,31 @@ _AVOIDANCE_TOLERANCE = 0.1
 
 
 class _PathEngine:
-    """Solve ``VI(F, Delta_n^m)`` by path-following on the fixed-point bundle.
+    """Solve ``VI(F, Delta_{n_1} x ... x Delta_{n_m})`` by path-following on the
+    fixed-point bundle.
 
     Parameters
     ----------
     value_Jaco : callable
-        Function ``value_Jaco(x) -> (F, JF)`` returning the value and Jacobian of an operator.
+        Function ``value_Jaco(x) -> (F, JF)`` returning the value and Jacobian
+        of an operator.
     path_controller : _PathController
         The controller handling adaptation of the path-following process.
+    blockop : _BlockOperations
+        Block operations for the domain.
     """
 
-    def __init__(self, value_Jaco, path_controller):
+    def __init__(self, value_Jaco, path_controller, blockop):
         self._value_Jaco = value_Jaco
         self._controller = path_controller
+        self._blockop = blockop
         self._record = _Record()
-
-    def _setup(self, pi):
-        """Pre-construct arrays to avoid rebuilding them every iteration."""
-        self._m, self._n = pi.shape
-        self._mn = self._m * self._n
-        self._identity = np.eye(self._n)[None, :, :]
-        self._diagonal = np.diag_indices(self._mn)
+        self._m, self._size = self._blockop.m, self._blockop.size
+        self._index_mn = np.arange(self._size)
         self._ones = np.ones(self._m)
-        self._index_mn = np.arange(self._mn)
-        self._zeros = np.zeros(self._m)
-        self._index_m = np.arange(self._m)
-        if self._m == 1:
-            self.find_root_isum = lambda reduced, tau, tau_isum: np.array([
-                brentq(lambda v: (tau[0] / (reduced[0] + v)).sum() - 1, 0, tau_isum[0])
-            ])
-        else:
-            if (_USE_SCIPY := False):
-                self.find_root_isum = lambda reduced, tau, tau_isum: find_root(
-                    lambda v, index: (tau[index] /
-                                      (reduced[index] + v[:, None])).sum(axis=-1) - 1,
-                    (self._zeros, tau_isum), args=(self._index_m, )).x
-            else:
-                self.find_root_isum = find_root_isum
 
     def _follow_path(self, pi, gap_tol, corrector, maxnit, verbose, print_preci):
         """Follow the path on the fixed-point bundle until ``gap_tol`` is reached."""
-        self._setup(pi)
         self._auto_corrector = corrector == "auto"
         self._use_kkt_corrector = corrector != "barr"
         tau_isum, tau_check = _INITIAL_BARRIER_SUM * np.ones(self._m), np.ones(self._m)
@@ -203,14 +187,13 @@ class _PathEngine:
             pi_new, tau_isum_new, tau_check_new = pi, tau_isum, tau_check
             dsign, ratio, res_after = 0, np.nan, np.nan
             try:
-                pi_new, tau_isum_new, tau_check_new, dsign, ratio, res_after = self._predictor_corrector(
-                    pi, tau_isum)
+                (pi_new, tau_isum_new, tau_check_new, dsign, ratio,
+                 res_after) = self._predictor_corrector(pi, tau_isum)
             except (np.linalg.LinAlgError, ValueError):
                 pass
 
             accept, avoid = self._controller.update(ratio, res_after, nit, pi_new,
-                                                    tau_isum_new, tau_check_new,
-                                                    tau_check)
+                                                    tau_isum_new, tau_check_new)
             if accept:
                 pi, tau_isum, tau_check = pi_new, tau_isum_new, tau_check_new
             if avoid:
@@ -249,79 +232,80 @@ class _PathEngine:
         return tau_isum_new
 
     def _evaluate_state(self, pi, value_only=False):
-        """Evaluate ``F``, the gaps and the bundle Jacobian at ``pi``."""
+        """Evaluate ``F`` and the gaps at ``pi``; also return the bundle Jacobian
+        unless ``value_only`` is true."""
+        blockop = self._blockop
         values, jacobian = self._value_Jaco(pi)
         self._controller.update_scale(values)
-        reduced = values - values.min(axis=-1, keepdims=True)
-        tau_check = np.vecdot(pi, reduced, axis=-1)
-        projector = self._identity - pi[:, None, :]
+        reduced = values - blockop.expand(blockop.min(values))
+        tau_check = blockop.dot(pi, reduced)
         if value_only:
-            return values, reduced, tau_check, projector
-        bundle_jacobian = np.multiply(jacobian, pi,
-                                      order="C").reshape(self._mn, self._mn)
-        bundle_jacobian.reshape(-1)[::self._mn + 1] += np.matvec(projector,
-                                                                 values).ravel()
-        bundle_jacobian_rows = bundle_jacobian.reshape(self._m, self._n, self._mn)
-        bundle_jacobian_rows -= np.matmul(pi[:, None, :], bundle_jacobian_rows)
-        bundle_jacobian_cols = bundle_jacobian_rows.reshape(self._mn, self._m, self._n)
-        bundle_jacobian_cols -= np.einsum("rj,jb->rjb",
-                                          bundle_jacobian_cols.sum(axis=2), pi)
-        return values, reduced, tau_check, projector, bundle_jacobian
+            return values, reduced, tau_check
+
+        bundle_jacobian = np.multiply(jacobian, pi[None, :], order="C")
+        bundle_jacobian.reshape(-1)[::self._size +
+                                    1] += (values -
+                                           blockop.expand(blockop.dot(pi, values)))
+        blockop.project(bundle_jacobian, pi)
+        return values, reduced, tau_check, bundle_jacobian
 
     def _compute_predictor(self, pi, tau_isum, enforce_decrease=False):
         """Compute one tangent predictor step at ``pi``."""
-        values, reduced, tau_check, projector, bundle_jacobian = self._evaluate_state(
-            pi)
-        regret = reduced + (tau_isum - tau_check)[:, None]
-        tau = (pi * regret).clip(min=self._controller.tau_floor *
-                                 tau_isum.clip(min=_TINY)[:, None])
-        tau_isum = tau.sum(axis=-1)
-        bundle_jacobian[self._diagonal] += np.repeat(tau_isum, self._n)
-        rhs = np.matvec(projector, reduced).ravel()
+        blockop = self._blockop
+        values, reduced, tau_check, bundle_jacobian = self._evaluate_state(pi)
+        regret = reduced + blockop.expand(tau_isum - tau_check)
+        floor = self._controller.tau_floor * np.maximum(tau_isum, _TINY)
+        tau = np.maximum(pi * regret, blockop.expand(floor))
+        tau_isum = blockop.sum(tau)
+        bundle_jacobian.reshape(-1)[::self._size + 1] += blockop.expand(tau_isum)
+        rhs = reduced - blockop.expand(tau_check)
         if enforce_decrease:
             direction_sign = 1
-            tangent = np.linalg.solve(bundle_jacobian, rhs).reshape(self._m, self._n)
+            tangent = np.linalg.solve(bundle_jacobian, rhs)
         else:
             lu, pivots = lu_factor(bundle_jacobian, check_finite=False)
             direction_sign = np.prod(np.sign(
                 np.diagonal(lu))) * (-1)**np.count_nonzero(pivots != self._index_mn)
-            tangent = lu_solve((lu, pivots), rhs,
-                               check_finite=False).reshape(self._m, self._n)
-        tangent -= np.vecdot(pi, tangent)[:, None]
+            tangent = lu_solve((lu, pivots), rhs, check_finite=False)
+        tangent -= blockop.expand(blockop.dot(pi, tangent))
         return tangent, tau, direction_sign
 
     def _select_corrector(self, pi, bundle_jacobian, reduced, tau, tau_isum, residual,
                           res_norm):
         """Compute a corrector step from the KKT or barrier system."""
+        blockop = self._blockop
         if self._use_kkt_corrector:
             weight = pi
             rhs = residual
             res_regu = res_norm
         else:
-            regret = reduced + self.find_root_isum(reduced, tau, tau_isum)[:, None]
+            regret = reduced + blockop.expand(blockop.find_roots(
+                reduced, tau, tau_isum))
             weight = pi / regret
-            rhs = (pi - tau / regret).ravel()
+            rhs = pi - tau / regret
             pi_regret = np.sqrt(pi * regret)
-            product = (pi_regret - tau / pi_regret).ravel()
+            product = pi_regret - tau / pi_regret
             res_regu = np.sqrt(product.dot(product))
-        normal = (bundle_jacobian.T * weight.ravel()[None, :]).dot(bundle_jacobian)
-        normal[self._diagonal] += self._controller.reg * min(1.0, res_regu / self._mn)
+        normal = (bundle_jacobian.T * weight[None, :]).dot(bundle_jacobian)
+        normal.reshape(-1)[::self._size +
+                           1] += self._controller.reg * min(1.0, res_regu / self._size)
         normal_rhs = bundle_jacobian.T.dot(rhs)
         try:
             step = cho_solve(cho_factor(normal, lower=True, check_finite=False),
                              normal_rhs, check_finite=False)
         except np.linalg.LinAlgError:
             step = np.linalg.solve(normal, normal_rhs)
-        return step.reshape(self._m, self._n)
+        return step
 
     def _compute_corrector(self, pi, tau):
         """Compute one regularized Newton corrector step at ``pi``."""
-        values, reduced, tau_check, projector, bundle_jacobian = self._evaluate_state(
-            pi)
-        tau_isum = tau.sum(axis=-1)
-        residual = np.matvec(projector.swapaxes(1, 2), pi * values - tau).ravel()
+        blockop = self._blockop
+        values, reduced, tau_check, bundle_jacobian = self._evaluate_state(pi)
+        tau_isum = blockop.sum(tau)
+        _residual = pi * values - tau
+        residual = _residual - pi * blockop.expand(blockop.sum(_residual))
         res_norm = np.sqrt(residual.dot(residual))
-        bundle_jacobian[self._diagonal] += np.repeat(tau_isum, self._n)
+        bundle_jacobian.reshape(-1)[::self._size + 1] += blockop.expand(tau_isum)
         try:
             step = self._select_corrector(pi, bundle_jacobian, reduced, tau, tau_isum,
                                           residual, res_norm)
@@ -332,134 +316,63 @@ class _PathEngine:
                                               tau_isum, residual, res_norm)
             else:
                 raise err
-        step -= np.vecdot(pi, step)[:, None]
+        step -= blockop.expand(blockop.dot(pi, step))
         return step, res_norm, tau_check
 
     def _predictor_corrector(self, pi, tau_isum):
         """Perform a predictor step and a corrector step for one iteration."""
+        blockop = self._blockop
         tangent, tau, dsign = self._compute_predictor(pi, tau_isum)
-        tan_flat = tangent.ravel()
-        eta = self._controller.propose_eta(np.sqrt(1 + tan_flat.dot(tan_flat)))
+        eta = self._controller.propose_eta(np.sqrt(1 + tangent.dot(tangent)))
         tau_new = tau * (1.0 - eta * dsign)
-        pi_pred = pi * np.exp(-tangent * eta * dsign)
-        pi_pred /= pi_pred.sum(axis=-1, keepdims=True)
+        pi_pred = blockop.normalize(pi * np.exp(-tangent * eta * dsign))
         step, res_before, _ = self._compute_corrector(pi_pred, tau_new)
-        pi_new = pi_pred * np.exp(-step)
-        pi_new /= pi_new.sum(axis=-1, keepdims=True)
-        values, reduced, tau_check, projector = self._evaluate_state(
-            pi_new, value_only=True)
-        residual = np.matvec(projector.swapaxes(1, 2),
-                             pi_new * values - tau_new).ravel()
+        pi_new = blockop.normalize(pi_pred * np.exp(-step))
+        values, _, tau_check = self._evaluate_state(pi_new, value_only=True)
+        _residual = pi_new * values - tau_new
+        residual = _residual - pi_new * blockop.expand(blockop.sum(_residual))
         res_after = np.sqrt(residual.dot(residual))
         ratio = res_after / res_before
-        return pi_new, tau_new.sum(axis=-1), tau_check, dsign, ratio, res_after
+        return pi_new, blockop.sum(tau_new), tau_check, dsign, ratio, res_after
 
 
-class _DerivFreeWrapper:
-    """Broyden rank-one wrapper around a value function.
-
-    The wrapper turns ``value(x) -> F`` into ``value_Jaco(x) -> (F, JF)``. It
-    maintains an approximate Jacobian ``B``: the first call builds ``B`` by
-    one-sided finite differences, and every following call performs the
-    rank-one secant (Broyden) update.
-
-    Parameters
-    ----------
-    oper : callable
-        The value function ``x -> F(x)``.
-    rel_step : float
-        Relative finite-difference step used to initialize ``B``; the absolute
-        step for coordinate ``k`` is ``rel_step * max(1, |x_k|)``.
-    refresh_every : int
-        Re-initialize ``B`` by finite differences after this many Broyden
-        updates; prevents drift. ``0`` disables re-initialization.
-    """
-
-    def __init__(self, oper, rel_step=1e-6, refresh_every=200):
-        self.oper = oper
-        self.rel_step = rel_step
-        self.refresh_every = refresh_every
-        self.B = None
-        self.x_prev = None
-        self.F_prev = None
-        self.n_updates = 0
-
-    def _init_B(self, x, F):
-        """Build ``B`` by one-sided finite differences around ``x``."""
-        x_flat = x.ravel()
-        F_flat = F.ravel()
-        dim = x_flat.size
-        B = np.empty((dim, dim))
-        for k in range(dim):
-            h = self.rel_step * max(1.0, abs(x_flat[k]))
-            if h == 0.0:
-                h = self.rel_step
-            x_perturbed = x_flat.copy()
-            x_perturbed[k] += h
-            B[:, k] = (self.oper(x_perturbed.reshape(x.shape)).ravel() - F_flat) / h
-        self.B = B
-        self.x_prev = x_flat.copy()
-        self.F_prev = F_flat.copy()
-        self.n_updates = 0
-
-    def value_Jaco(self, x):
-        """Return ``F(x)`` and the current Broyden approximation of ``JF(x)``."""
-        shape = x.shape
-        x_flat = x.ravel()
-        F = self.oper(x)
-        F_flat = F.ravel()
-
-        if self.B is None:
-            self._init_B(x, F)
-        else:
-            s = x_flat - self.x_prev
-            s_norm2 = s.dot(s)
-            if s_norm2 > _EPS_SQUARE * max(1.0, x_flat.dot(x_flat)):
-                y = F_flat - self.F_prev
-                self.B += np.outer(y - self.B.dot(s), s) / s_norm2
-                self.n_updates += 1
-                if self.refresh_every and self.n_updates >= self.refresh_every:
-                    self._init_B(x, F)
-                else:
-                    self.x_prev = x_flat.copy()
-                    self.F_prev = F_flat.copy()
-
-        return F, self.B.reshape(shape + shape)
-
-
-def fpbvi_solve(oper, pi0, jac=None, gap_tol=1e-8, corrector='auto', maxnit=5000,
+def fpbvi_solve(oper, pi0, dims, jac=None, gap_tol=1e-8, corrector='auto', maxnit=5000,
                 verbose=False, print_preci=6):
     """Run the path-following iteration.
 
     Parameters
     ----------
     oper : callable
-        The operator function. Expected ``value_Jaco(x) -> (F, JF)`` for
-        ``jac=True``, and ``value(x) -> F`` for ``jac=False``, ``jac=None``,
-        or a callable ``jac``.
-    pi0 : (m, n) or (n,) array
-        Starting point, each row in the interior of ``Delta_n``. A 1-D array
-        is solved as the simplex case and returned with shape ``(n,)``.
-    jac : {None, True, False, callable}
-        How to obtain the Jacobian. ``True``: ``oper(x)`` returns
-        ``(F, Jacobian)``. ``None`` or ``False``: derivative-free mode, where
-        ``oper(x)`` returns only ``F``. Callable: ``oper(x)`` returns only
-        ``F`` and ``jac(x)`` returns ``JF``.
-    gap_tol : float
-        Stop once ``gap_i(pi) = pi_i^T F_i(pi) - min_a F_{i,a}(pi)`` is at
-        most this value for every block ``i``.
-    corrector : {'auto', 'kkt', 'barr'}
-        Corrector to use.  ``'kkt'``
-        uses the corrector derived from the perturbed KKT conditions and
-        ``'barr'`` uses the corrector derived from the barrier problem.
-        ``'auto'`` (default) switches between the two automatically.
-    maxnit : int
-        Maximum number of predictor-corrector iterations.
-    verbose : bool
-        ``True`` prints the iteration trace to stdout.  ``False`` (the default)
+        The operator function on flat ``(N,)`` vectors.  Expected
+        ``value_Jaco(x) -> (F, JF)`` for ``jac=True``, and ``value(x) -> F``
+        for ``jac=False``, ``jac=None``, or a callable ``jac``.  The required
+        shapes are ``F.shape == x.shape`` and ``JF.shape == x.shape + x.shape``.
+    pi0 : (N,) array
+        Flat starting point in the interior of the product of simplices.
+    dims : sequence of int
+        Block dimensions ``(n_1, ..., n_m)``, with ``sum_i n_i = pi0.size``.
+    jac : {None, True, False, callable}, optional
+        How to obtain the Jacobian (default ``None``).  `True`: `oper` returns
+        `(F, JF)`. `None` or `False`: derivative-free mode, the Jacobian is
+        approximated internally with Broyden updates. Callable: `oper(x)`
+        returns the function value and `jac(x)` returns the Jacobian.
+    gap_tol : float, optional
+        Required precision (default ``1e-8``).  The solver stops when
+        ``max_i gap_i(pi) <= gap_tol``, where
+        ``gap_i(pi) = pi_i^T F_i(pi) - min_a F_{i,a}(pi)``.
+    corrector : {'auto', 'kkt', 'barr'}, optional
+        Corrector to use (default ``'auto'``).  ``'kkt'`` uses the corrector
+        derived from the perturbed KKT conditions and ``'barr'`` uses the
+        corrector derived from the barrier problem.  ``'auto'`` switches
+        between the two automatically.
+    maxnit : int, optional
+        Maximum total number of predictor-corrector iterations (default
+        ``5000``).
+    verbose : bool, optional
+        ``True`` prints the iteration trace to stdout; ``False`` (the default)
         prints nothing.
-    print_preci : int
-        Number of decimal places in the printed trace.
+    print_preci : int, optional
+        Number of decimal places in the printed trace (default ``6``).
 
     Returns
     -------
@@ -471,19 +384,37 @@ def fpbvi_solve(oper, pi0, jac=None, gap_tol=1e-8, corrector='auto', maxnit=5000
     Raises
     ------
     ValueError
-        If ``pi0`` is not in the interior of the product-of-simplex,
-        if the selected operator does not return an operator value
-        and Jacobian with the required shapes, or if ``corrector`` is
-        not ``'auto'``, ``'kkt'`` or ``'barr'``.
+        If ``dims`` is not a non-empty 1-D sequence of positive integers summing
+        to ``pi0.size``, if ``pi0`` is not in the interior of the product of
+        simplices, if ``oper`` and ``jac`` do not return an operator value and
+        Jacobian with the required shapes, or if ``corrector`` is not
+        ``'auto'``, ``'kkt'`` or ``'barr'``.
     """
     try:
-        pi0 = np.asarray(pi0, dtype=float)
+        raw_dims = np.asarray(dims)
+        if raw_dims.ndim != 1 or raw_dims.size == 0 or not np.issubdtype(
+                raw_dims.dtype, np.integer):
+            raise ValueError
+        dims = raw_dims.astype(np.intp)
+        if (dims <= 0).any():
+            raise ValueError
     except (TypeError, ValueError) as error:
-        raise ValueError("pi0 must be a non-empty array") from error
-    if pi0.ndim not in (1, 2):
-        raise ValueError("pi0 must be 1-D or 2-D")
-    if pi0.size == 0:
-        raise ValueError("pi0 must be a non-empty array")
+        raise ValueError(
+            "dims must be a non-empty 1-D sequence of positive integers") from error
+
+    try:
+        pi0 = np.asarray(pi0, dtype=float)
+        if pi0.ndim != 1 or pi0.size == 0:
+            raise ValueError
+    except (TypeError, ValueError) as error:
+        raise ValueError("pi0 must be a non-empty 1-D array") from error
+
+    if dims.sum() != pi0.size:
+        raise ValueError("dims must sum to pi0.size")
+
+    block_sums = np.add.reduceat(pi0, np.concatenate(([0], np.cumsum(dims)[:-1])))
+    if not ((pi0 > 0).all() and np.allclose(block_sums, 1.0, rtol=1e-12, atol=1e-12)):
+        raise ValueError("pi0 must be in the interior of the product of simplices")
 
     if jac is True:
         value_Jaco = oper
@@ -494,19 +425,9 @@ def fpbvi_solve(oper, pi0, jac=None, gap_tol=1e-8, corrector='auto', maxnit=5000
 
     values, jacobian = value_Jaco(pi0)
     if np.shape(values) != pi0.shape:
-        raise ValueError("operator value must be an array in pi0.shape")
+        raise ValueError("operator value must be an array of shape (pi0.size,)")
     if np.shape(jacobian) != pi0.shape + pi0.shape:
-        raise ValueError("jacobian must be an array in pi0.shape + pi0.shape")
-
-    pi0_ndim = pi0.ndim
-    if pi0_ndim == 1:
-        value_Jaco_1d = value_Jaco
-        pi0 = np.atleast_2d(pi0)
-        jac_shape = pi0.shape + pi0.shape
-
-        def value_Jaco(pi):
-            values, jacobian = value_Jaco_1d(pi[0])
-            return np.atleast_2d(values), jacobian.reshape(jac_shape)
+        raise ValueError("jacobian must be an array of shape (pi0.size, pi0.size)")
 
     max_value = np.max(np.abs(values))
     scale = min(1.0, _INITIAL_BARRIER_SUM / max_value) if max_value > 0.0 else 1.0
@@ -518,23 +439,21 @@ def fpbvi_solve(oper, pi0, jac=None, gap_tol=1e-8, corrector='auto', maxnit=5000
             values, jacobian = value_Jaco_raw(pi)
             return values * scale, jacobian * scale
 
-    if (not np.all(pi0 > 0) or
-            not np.allclose(pi0.sum(axis=-1), 1.0, rtol=1e-12, atol=1e-12)):
-        raise ValueError("Each row of pi0 must be in the interior of a simplex")
-
     if corrector not in ["auto", "kkt", "barr"]:
-        raise ValueError(
-            "Corrector can only be kkt or barr, use auto for adaptive switch")
+        raise ValueError("corrector can only be auto, kkt, or barr")
+
+    if (dims == 1).all():
+        return pi0.copy(), [0, 0.0, 0.0, 0.0, 0]
 
     if verbose:
         print(_format_header(print_preci), end="", flush=True)
     path_controller = _PathController(size=pi0.size)
-    solution, info = _PathEngine(value_Jaco, path_controller)._follow_path(
-        pi0, gap_tol, corrector, maxnit, verbose, print_preci)
+    blockop = _BlockOperations(dims)
+    engine = _PathEngine(value_Jaco, path_controller, blockop)
+    solution, info = engine._follow_path(pi0, gap_tol, corrector, maxnit, verbose,
+                                         print_preci)
     if scale != 1.0:
         info[1] /= scale
         info[2] /= scale
         info[3] /= scale
-    if solution is None or pi0_ndim > 1:
-        return solution, info
-    return solution[0], info
+    return solution, info

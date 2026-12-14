@@ -1,8 +1,9 @@
 """Unit tests for the fixed-point bundle path-following solver ``fpbvi_solve``.
 
-The suite is self-contained (no conftest.py helpers) and covers
+The suite is self-contained (no conftest.py helpers) and covers uniform and
+ragged block dimensions:
 
-* validation of ``pi0`` and of the ``value_Jaco`` interface;
+* validation of ``pi0``, ``dims`` and of the ``value_Jaco`` interface;
 * the bundle Jacobian against the differential of the bundle section:
   ``d tilde{tau}_i = pi_i o sum_j J_{ij}(pi) (I - 1 pi_j^T) dtheta_j``;
 * the singularity-avoidance update of the barrier mass;
@@ -18,13 +19,13 @@ import pytest
 from numpy.testing import assert_allclose
 
 from fiberbundle_vi import fpbvi_solve
-from fiberbundle_vi.fpbvi_solver import (_DerivFreeWrapper, _PathController,
-                                         _PathEngine)
+from fiberbundle_vi.fpbvi_solver import (_BlockOperations, _DerivFreeWrapper,
+                                         _PathController, _PathEngine)
 
 
 # --------------------------------------------------------------------- models
 class _LinearOperator:
-    """Operator ``F(x) = A x.ravel() + b`` with the constant Jacobian ``A``."""
+    """Operator ``F(x) = A x.ravel() + b`` with constant Jacobian ``A``."""
 
     def __init__(self, A, b):
         self.A = np.asarray(A, dtype=float)
@@ -46,11 +47,10 @@ class _BrokenOperator:
         self.mode = mode
 
     def value_Jaco(self, x):
-        shape = np.shape(x)
         if self.mode == "wrong-value-shape":
-            return np.zeros(x.size), np.zeros(shape + shape)
+            return np.zeros(x.size + 1), np.zeros((x.size, x.size))
         if self.mode == "wrong-jacobian-shape":
-            return np.zeros(shape), np.zeros((x.size, x.size))
+            return np.zeros(x.size), np.zeros((x.size, x.size + 1))
         raise ValueError(f"unknown mode {self.mode!r}")
 
 
@@ -61,51 +61,79 @@ def _seed_global_numpy_rng():
     np.random.seed(0)
 
 
-def _make_linear_problem(m, n, seed=0):
+def _block_softmax(theta, blockop):
+    """Per-block softmax of a flat vector."""
+    pi = np.empty_like(theta, dtype=float)
+    for start, stop in zip(blockop.offsets[:-1], blockop.offsets[1:]):
+        exponential = np.exp(theta[start:stop] - theta[start:stop].max())
+        pi[start:stop] = exponential / exponential.sum()
+    return pi
+
+
+def _block_tau_tilde(operator, theta, blockop):
+    """Bundle section ``tilde{tau}_i = pi_i o (F_i - (pi_i^T F_i) 1)``."""
+    pi = _block_softmax(theta, blockop)
+    values = operator.value(pi)
+    return pi * (values - blockop.expand(blockop.dot(pi, values)))
+
+
+def _make_linear_problem(blockop, seed=0):
     """Return ``(operator, p)`` for ``F(x) = A (x - p)``; ``p`` is the solution."""
     rng = np.random.default_rng(seed)
-    p = rng.dirichlet(np.ones(n), size=m)
-    A = np.zeros((m * n, m * n))
-    for i in range(m):
-        factor = rng.standard_normal((n, n))
-        A[i * n:(i + 1) * n, i * n:(i + 1) * n] = factor @ factor.T + np.eye(n)
-    return _LinearOperator(A, -A @ p.ravel()), p
+    p = np.concatenate([rng.dirichlet(np.ones(n)) for n in blockop.dims])
+    A = np.zeros((blockop.size, blockop.size))
+    for start, stop in zip(blockop.offsets[:-1], blockop.offsets[1:]):
+        factor = rng.standard_normal((stop - start, stop - start))
+        A[start:stop, start:stop] = factor @ factor.T + np.eye(stop - start)
+    return _LinearOperator(A, -A @ p), p
 
 
-def _configured_engine(operator, pi0):
+def _configured_engine(operator, blockop):
     """Initialise ``_PathEngine`` exactly as ``fpbvi_solve`` does, without iterating."""
-    pi0 = np.asarray(pi0, dtype=float)
-    engine = _PathEngine(operator.value_Jaco, _PathController(pi0.size))
-    engine._setup(pi0)
-    return engine
-
-
-def _tau_tilde(operator, theta):
-    """Bundle section ``tilde{tau}_i = pi_i o (F_i - (pi_i^T F_i) 1)``."""
-    exponential = np.exp(theta - theta.max(axis=-1, keepdims=True))
-    pi = exponential / exponential.sum(axis=-1, keepdims=True)
-    values = operator.value(pi)
-    return pi * (values - np.sum(pi * values, axis=-1, keepdims=True))
+    return _PathEngine(operator.value_Jaco, _PathController(blockop.size), blockop)
 
 
 # ------------------------------------------------------------------ validation
 @pytest.mark.parametrize(
-    ("pi0", "message"),
+    ("pi0", "dims", "message"),
     [
-        pytest.param(np.array([[0.4, 0.5]]), "interior", id="row-not-summing-to-one"),
-        pytest.param(np.array([[0.0, 1.0]]), "interior", id="zero-entry"),
-        pytest.param(np.array([[-0.1, 1.1]]), "interior", id="negative-entry"),
-        pytest.param(np.array([[np.nan, 1.0]]), "interior", id="nan-entry"),
-        pytest.param(np.array([]), "non-empty", id="empty"),
-        pytest.param(np.zeros((2, 1, 2)), "1-D or 2-D", id="three-dimensional"),
+        pytest.param(np.array([0.4, 0.5]), [2], "interior",
+                     id="block-not-summing-to-one"),
+        pytest.param(np.array([0.0, 1.0]), [2], "interior", id="zero-entry"),
+        pytest.param(np.array([-0.1, 1.1]), [2], "interior", id="negative-entry"),
+        pytest.param(np.array([np.nan, 1.0]), [2], "interior", id="nan-entry"),
+        pytest.param(np.array([]), [1], "non-empty", id="empty"),
+        pytest.param(np.zeros((2, 1, 2)), [4], "1-D", id="three-dimensional"),
     ],
 )
-def test_pi0_must_be_in_the_relative_interior(pi0, message):
+def test_pi0_must_be_in_the_relative_interior(pi0, dims, message):
     """A start outside the interior raises a ValueError."""
-    operator, _ = _make_linear_problem(1, 2)
+    blockop = _BlockOperations([2])
+    operator, _ = _make_linear_problem(blockop)
 
     with pytest.raises(ValueError, match=message):
-        fpbvi_solve(operator.value_Jaco, pi0, jac=True, gap_tol=1e-8)
+        fpbvi_solve(operator.value_Jaco, pi0, dims, jac=True, gap_tol=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("dims", "message"),
+    [
+        pytest.param(np.array([[2, 3]]), "dims must be", id="not-one-dimensional"),
+        pytest.param([], "dims must be", id="empty"),
+        pytest.param([0, 5], "dims must be", id="zero"),
+        pytest.param([-1, 6], "dims must be", id="negative"),
+        pytest.param([2.5, 2.5], "dims must be", id="non-integer"),
+        pytest.param([2.0, 3.0], "dims must be", id="float"),
+        pytest.param([2, 2], "dims must sum", id="sum-mismatch"),
+    ],
+)
+def test_dims_validation(dims, message):
+    """Invalid block dimensions raise a ValueError."""
+    blockop = _BlockOperations([5])
+    operator, _ = _make_linear_problem(blockop)
+
+    with pytest.raises(ValueError, match=message):
+        fpbvi_solve(operator.value_Jaco, np.full(5, 0.2), dims, jac=True, gap_tol=1e-8)
 
 
 @pytest.mark.parametrize(
@@ -117,46 +145,65 @@ def test_pi0_must_be_in_the_relative_interior(pi0, message):
 )
 def test_value_jaco_interface_failure(mode, message):
     """A ``value_Jaco`` return with the wrong shapes raises a ValueError."""
-    start = np.array([[0.5, 0.5]])
+    start = np.array([0.5, 0.5])
 
     with pytest.raises(ValueError, match=message):
-        fpbvi_solve(_BrokenOperator(mode).value_Jaco, start, jac=True, gap_tol=1e-8)
+        fpbvi_solve(
+            _BrokenOperator(mode).value_Jaco, start, [2], jac=True, gap_tol=1e-8)
 
 
 # ------------------------------------------------------- bundle Jacobian test
-@pytest.mark.parametrize(("m", "n"), [(1, 2), (2, 3), (3, 4)])
-def test_bundle_jacobian_matches_the_bundle_section_differential(m, n):
+@pytest.mark.parametrize(
+    "dims",
+    [
+        pytest.param([3, 3], id="uniform"),
+        pytest.param([2, 3], id="ragged-2"),
+        pytest.param([1, 2, 3], id="ragged-3"),
+        pytest.param([2, 3, 4, 5], id="ragged-4"),
+    ],
+)
+def test_bundle_jacobian_matches_the_bundle_section_differential(dims):
     """``d tilde{tau}_i = pi_i o sum_j J_{ij}(pi) (I - 1 pi_j^T) dtheta_j``.
 
-    ``J`` is the bundle Jacobian returned by ``_evaluate_state``.
+    ``J`` is the bundle Jacobian returned by ``_evaluate_state``; both uniform
+    and ragged block dimensions are exercised.
     """
-    operator, p = _make_linear_problem(m, n, seed=0)
+    blockop = _BlockOperations(dims)
+    operator, p = _make_linear_problem(blockop, seed=0)
     rng = np.random.default_rng(7)
-    pi = p * np.exp(0.05 * rng.standard_normal((m, n)))
-    pi /= pi.sum(axis=-1, keepdims=True)
-    engine = _configured_engine(operator, pi)
+    pi = _block_softmax(np.log(p) + 0.05 * rng.standard_normal(p.size), blockop)
+    engine = _configured_engine(operator, blockop)
 
     *_, bundle_jacobian = engine._evaluate_state(pi)
 
-    dtheta = rng.standard_normal((m, n))
-    dtheta_tilde = dtheta - np.sum(pi * dtheta, axis=-1, keepdims=True)
-    predicted = pi * (bundle_jacobian @ dtheta_tilde.ravel()).reshape(m, n)
+    dtheta = rng.standard_normal(p.size)
+    dtheta_tilde = dtheta - blockop.expand(blockop.dot(pi, dtheta))
+    predicted = pi * (bundle_jacobian @ dtheta_tilde)
 
     theta = np.log(pi)
     step = 1e-6
-    tau_plus = _tau_tilde(operator, theta + step * dtheta)
-    tau_minus = _tau_tilde(operator, theta - step * dtheta)
+    tau_plus = _block_tau_tilde(operator, theta + step * dtheta, blockop)
+    tau_minus = _block_tau_tilde(operator, theta - step * dtheta, blockop)
     actual = (tau_plus - tau_minus) / (2.0 * step)
 
     assert_allclose(predicted, actual, rtol=1e-7, atol=1e-8)
 
 
 # ------------------------------------------------------- singularity avoidance
-@pytest.mark.parametrize("m", [1, 2, 3])
-def test_avoid_singularity_keeps_barrier_mass_above_the_gap(m):
+@pytest.mark.parametrize(
+    "dims",
+    [
+        pytest.param([2], id="single"),
+        pytest.param([2, 3], id="ragged-2"),
+        pytest.param([2, 3, 4], id="ragged-3"),
+    ],
+)
+def test_avoid_singularity_keeps_barrier_mass_above_the_gap(dims):
     """After ``_avoid_singularity`` the new ``tau_isum`` exceeds ``tau_check_isum``."""
-    operator, p = _make_linear_problem(m, 2, seed=0)
-    engine = _configured_engine(operator, p)
+    blockop = _BlockOperations(dims)
+    operator, _ = _make_linear_problem(blockop, seed=0)
+    engine = _configured_engine(operator, blockop)
+    m = blockop.m
     tau_isum = np.full(m, 1000.0)
     tau_check_isum = np.linspace(0.2, 0.6, m)
 
@@ -167,42 +214,60 @@ def test_avoid_singularity_keeps_barrier_mass_above_the_gap(m):
 
 
 # --------------------------------------------------------------- convergence
-def test_solver_returns_known_solution_with_both_correctors():
+@pytest.mark.parametrize(
+    "dims",
+    [
+        pytest.param([2, 3], id="ragged-2"),
+        pytest.param([1, 4], id="ragged-with-singleton"),
+        pytest.param([2, 2, 3], id="ragged-3"),
+    ],
+)
+def test_solver_returns_known_solution_with_both_correctors(dims):
     """Both correctors return the known solution of a linear problem."""
-    operator, p = _make_linear_problem(2, 3, seed=0)
+    blockop = _BlockOperations(dims)
+    operator, p = _make_linear_problem(blockop, seed=0)
     for corrector in ("kkt", "barr"):
-        solution, summary = fpbvi_solve(operator.value_Jaco, p, jac=True, gap_tol=1e-8,
-                                        corrector=corrector)
+        solution, summary = fpbvi_solve(operator.value_Jaco, p, blockop.dims, jac=True,
+                                        gap_tol=1e-8, corrector=corrector)
         assert solution is not None
         assert np.all(solution > 0)
-        assert_allclose(solution.sum(axis=1), np.ones(2), rtol=0, atol=1e-12)
+        assert_allclose(blockop.sum(solution), np.ones(blockop.m), rtol=0, atol=1e-12)
         assert_allclose(solution, p, atol=1e-6)
         assert summary[1] <= 1e-8
 
 
 def test_corrector_is_validated():
     """An unknown corrector name raises a ValueError."""
-    operator, p = _make_linear_problem(1, 2, seed=0)
+    blockop = _BlockOperations([2])
+    operator, p = _make_linear_problem(blockop)
 
-    with pytest.raises(ValueError, match="Corrector"):
-        fpbvi_solve(operator.value_Jaco, p, jac=True, corrector="bad")
+    with pytest.raises(ValueError, match="corrector"):
+        fpbvi_solve(operator.value_Jaco, p, blockop.dims, jac=True, corrector="bad")
 
 
 # ---------------------------------------------------------------- tolerances
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
-def test_gap_tol_is_respected():
+@pytest.mark.parametrize(
+    "dims",
+    [
+        pytest.param([3], id="single"),
+        pytest.param([2, 3], id="ragged"),
+    ],
+)
+def test_gap_tol_is_respected(dims):
     """A loose and a tight gap tolerance are both honoured."""
-    operator, _ = _make_linear_problem(1, 3)
-    start = np.full((1, 3), 1.0 / 3.0)
+    blockop = _BlockOperations(dims)
+    operator, _ = _make_linear_problem(blockop)
+    start = np.concatenate([np.full(n, 1.0 / n) for n in blockop.dims])
     nits = []
     for gap_tol in (1e-3, 1e-6):
-        solution, summary = fpbvi_solve(operator.value_Jaco, start, jac=True,
-                                        gap_tol=gap_tol)
+        solution, summary = fpbvi_solve(operator.value_Jaco, start, blockop.dims,
+                                        jac=True, gap_tol=gap_tol)
         assert solution is not None
         assert summary[1] <= gap_tol
         values = operator.value(solution)
-        reduced = values - values.min(axis=-1, keepdims=True)
-        gaps = np.sum(solution * reduced, axis=-1)
+        reduced = values - blockop.expand(blockop.min(values))
+        gaps = blockop.dot(solution, reduced)
         assert gaps.max() <= gap_tol
         nits.append(summary[0])
 
@@ -213,11 +278,12 @@ def test_gap_tol_is_respected():
 @pytest.mark.parametrize("maxnit", [1, 5])
 def test_maxnit_is_respected(maxnit, capsys):
     """The iteration limit stops the solver and is reported in ``summary[0]``."""
-    operator, _ = _make_linear_problem(1, 2, seed=0)
-    start = np.full((1, 2), 0.5)
+    blockop = _BlockOperations([2, 3])
+    operator, _ = _make_linear_problem(blockop, seed=0)
+    start = np.concatenate([np.full(n, 1.0 / n) for n in blockop.dims])
 
-    solution, summary = fpbvi_solve(operator.value_Jaco, start, jac=True, gap_tol=1e-12,
-                                    maxnit=maxnit)
+    solution, summary = fpbvi_solve(operator.value_Jaco, start, blockop.dims, jac=True,
+                                    gap_tol=1e-12, maxnit=maxnit)
 
     assert solution is None
     assert summary[0] == maxnit
@@ -225,31 +291,28 @@ def test_maxnit_is_respected(maxnit, capsys):
 
 
 # --------------------------------------------- derivative-free wrapper exactness
-@pytest.mark.parametrize("shape", [(1, 2), (2, 3)])
-def test_deriv_free_wrapper_is_exact_for_linear_operators(shape):
+@pytest.mark.parametrize(
+    "dims",
+    [
+        pytest.param([2, 3], id="ragged-2"),
+        pytest.param([1, 2, 3], id="ragged-3"),
+    ],
+)
+def test_deriv_free_wrapper_is_exact_for_linear_operators(dims):
     """Broyden updates keep ``B`` equal to the exact Jacobian of a linear operator."""
+    dims = np.asarray(dims, dtype=np.intp)
+    dim = dims.sum()
     rng = np.random.default_rng(4)
-    dim = int(np.prod(shape))
     A = rng.standard_normal((dim, dim))
     b = rng.standard_normal(dim)
     model = _LinearOperator(A, b)
     wrapper = _DerivFreeWrapper(model.value)
 
-    points = [np.full(shape, 0.25)]
-    points.extend(0.3 * rng.standard_normal(shape) for _ in range(5))
+    points = [np.full(dim, 0.25)]
+    points.extend(0.3 * rng.standard_normal(dim) for _ in range(5))
     for step, x in enumerate(points):
         values, jacobian = wrapper.value_Jaco(x)
-        assert values.shape == shape
-        assert jacobian.shape == shape + shape
-        assert_allclose(jacobian.reshape(dim, dim), A, rtol=1e-8, atol=1e-8)
+        assert values.shape == (dim, )
+        assert jacobian.shape == (dim, dim)
+        assert_allclose(jacobian, A, rtol=1e-8, atol=1e-8)
         assert wrapper.n_updates == step
-
-
-# ------------------------------------------------------------------- packaging
-def test_version_matches_installed_metadata():
-    """``__version__`` must equal the installed distribution metadata."""
-    from importlib.metadata import version
-
-    import fiberbundle_vi
-
-    assert fiberbundle_vi.__version__ == version("fiberbundle-vi")

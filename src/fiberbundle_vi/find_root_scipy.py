@@ -3,7 +3,7 @@
 The barrier corrector needs the scalar ``v``
 that solves ``sum_i tau[j, i] / (reduced[j, i] + v) = 1`` for every simplex
 block ``j``.  This module reproduces the SciPy routine exactly (same algorithm,
-operations and tolerances), so the roots are bit-identical. It is used only
+operations, and tolerances), so the roots are bit-identical. It is used only
 because it makes the solver about twice as fast as calling
 ``scipy.optimize.elementwise.find_root``.  See the SciPy documentation of
 ``scipy.optimize.elementwise.find_root`` for the algorithm and tolerances.
@@ -13,20 +13,12 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-FloatArray = NDArray[np.float64]
-
 _FLOAT_INFO = np.finfo(float)
 _FATOL = _FLOAT_INFO.tiny
 _XATOL = 4 * _FLOAT_INFO.tiny
 _XRTOL = 4 * _FLOAT_INFO.eps
 _MAX_ITERATIONS = int(np.log2(_FLOAT_INFO.max) - np.log2(_FLOAT_INFO.smallest_normal))
 _INITIAL_PARAMETER = 0.5
-
-
-def _barrier_equation(v: FloatArray, reduced: FloatArray,
-                      tau: FloatArray) -> FloatArray:
-    """Return ``f_j(v) = sum_i tau[j, i] / (reduced[j, i] + v) - 1``."""
-    return (tau / (reduced + v[:, None])).sum(axis=-1) - 1
 
 
 def _bracket_update(x1, f1, x2, f2):
@@ -53,35 +45,32 @@ def _bracket_update(x1, f1, x2, f2):
     return stop, best, width, tolerance
 
 
-def find_root_isum(reduced: FloatArray, tau: FloatArray,
-                   tau_isum: FloatArray) -> FloatArray:
-    """Solve ``sum_i tau[j, i] / (reduced[j, i] + v) = 1`` for every row ``j``.
+def find_root_isum(equation, drop, size, tau_isum):
+    """Solve ``equation(x) = 0`` for every active instance.
 
-    ``reduced`` and ``tau`` have shape ``(m, n)``; ``tau_isum`` is the
-    ``(m,)`` right end of the bracket.  Returns the ``(m,)`` roots.  The result
-    is bit-identical to ``scipy.optimize.elementwise.find_root`` used on the
-    same scalar equation.
+    ``equation(x)`` returns one residual per active instance and
+    ``drop(keep)`` restricts the caller's active state to the boolean mask
+    ``keep``.  ``tau_isum`` is the ``(size,)`` right end of the bracket.
+    Returns the ``(size,)`` roots.  The result is bit-identical to
+    ``scipy.optimize.elementwise.find_root`` used on the same scalar equation.
     """
     # The equation is evaluated at both bracket ends, where it can be infinite;
     # this is expected and handled by the bracketing logic.
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        return _find_root_isum(reduced, tau, tau_isum)
+        return _find_root_isum(equation, drop, size, tau_isum)
 
 
-def _find_root_isum(reduced: FloatArray, tau: FloatArray,
-                    tau_isum: FloatArray) -> FloatArray:
-    """Implementation of :func:`find_root_isum` (see there for the contract)."""
-    count = reduced.shape[0]
-    active = np.arange(count)
-    r, t = reduced, tau
+def _find_root_isum(equation, drop, size, tau_isum):
+    """Implementation of :func:`find_root_isum` (see there for its contract)."""
+    active = np.arange(size)
 
-    x1 = np.zeros(count)
+    x1 = np.zeros(size)
     x2 = tau_isum.copy()
-    f1 = _barrier_equation(x1, r, t)
-    f2 = _barrier_equation(x2, r, t)
-    x3 = np.empty(count)
-    f3 = np.empty(count)
-    roots = np.full(count, np.nan)
+    f1 = equation(x1)
+    f2 = equation(x2)
+    x3 = np.empty(size)
+    f3 = np.empty(size)
+    roots = np.full(size, np.nan)
     parameter = _INITIAL_PARAMETER
     iteration = 0
 
@@ -89,13 +78,14 @@ def _find_root_isum(reduced: FloatArray, tau: FloatArray,
     if stop.any():
         roots[active[stop]] = best[stop]
         keep = ~stop
-        active, r, t = active[keep], r[keep], t[keep]
+        active = active[keep]
+        drop(keep)
         x1, f1, x2, f2 = x1[keep], f1[keep], x2[keep], f2[keep]
         width, tolerance = width[keep], tolerance[keep]
 
     while active.size and iteration < _MAX_ITERATIONS:
         x = x1 + parameter * (x2 - x1)
-        f = _barrier_equation(x, r, t)
+        f = equation(x)
 
         left = np.sign(f) == np.sign(f1)
         x3 = np.where(left, x1, x2)
@@ -111,7 +101,8 @@ def _find_root_isum(reduced: FloatArray, tau: FloatArray,
         if stop.any():
             roots[active[stop]] = best[stop]
             keep = ~stop
-            active, r, t = active[keep], r[keep], t[keep]
+            active = active[keep]
+            drop(keep)
             x1, f1, x2, f2 = x1[keep], f1[keep], x2[keep], f2[keep]
             x3, f3, width, tolerance = x3[keep], f3[keep], width[keep], tolerance[keep]
         if not active.size:

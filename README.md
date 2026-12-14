@@ -9,6 +9,7 @@
 Reference implementation of the *fixed-point bundle* predictor–corrector path-following method:
 
 - A general-purpose solver for variational inequalities on the product of simplices, $\mathrm{VI}(F,\Delta_n^m)$, including the Nash equilibrium problem of $m$-player $n$-action general-sum games.
+- The solver also supports domains of the form $\prod_i\Delta_{n_i}=\Delta_{n_1}\times\cdots\times\Delta_{n_m}$, i.e., different players can have different numbers of actions.
 - The method requires no monotonicity or other structural assumptions: it performs path-following on a fiber bundle from an arbitrary starting point, detects and avoids singularities, and guarantees global linear convergence.
 - The solver supports derivative-free mode, which requires only a value function `value(x) -> F`, and derivative-based mode, which additionally requires an operator Jacobian function `Jaco(x) -> JF`.
 
@@ -26,7 +27,7 @@ The solver accompanies two papers:
 Applications of the solver:
 
 - Variational inequalities provide a general framework for finding equilibria of vector fields. An equilibrium can occur where the vector field vanishes or, under constraints, where the field points outward at the boundary, so that no further movement in that direction is possible. This framework also captures fixed points of continuous maps on compact convex sets and, in particular, Nash equilibria in game theory.
-- The solver acts directly on products of simplices, $\Delta_n^m$. Variational inequalities on general polytopes or compact convex sets can be brought into this form by a suitable transformation, applied in user-defined preprocessing.
+- The solver acts directly on products of simplices, $\prod_i\Delta_{n_i}$. Variational inequalities on general polytopes or compact convex sets can be brought into this form by a suitable transformation, applied in user-defined preprocessing.
 
 ## Performance
 
@@ -55,14 +56,14 @@ This installs the package `fiberbundle_vi`, which only contains the Python files
 
 ## Try the Colab notebook without installation
 
-A self-contained Colab notebook builds one operator on $\Delta_n^m$ with arbitrary `m, n`, solves it with `fpbvi_solve`, and plots the convergence trace.
+A self-contained Colab notebook builds one operator on $\prod_i\Delta_{n_i}$ with arbitrary `dims`, solves it with `fpbvi_solve`, and plots the convergence trace.
 It can use the custom operator, `nn_F`, `payoff_F`, or `grad_F`, optionally in derivative-free mode.
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/shb20tsinghua/FiberBundle_VI/blob/main/examples/quickstart.ipynb)
 
 ## Quick start
 
-`fpbvi_solve` is the only user entrance point in the solver.
+`fpbvi_solve` is the only user entry point in the solver.
 It needs a value function `value(x) -> F` and, for derivative-based mode, a separate Jacobian function `Jaco(x) -> JF`.
 
 ```python
@@ -71,31 +72,31 @@ from fiberbundle_vi import fpbvi_solve
 
 
 class CustomOperator:
-    """F(x) = b + A x + x**2 / 2, with x flattened internally."""
+    """F(x) = b + A x + x**2 / 2."""
 
     def __init__(self, A, b):
         self.A, self.b = A, b
 
     def value(self, x):  # derivative-free mode
-        flat = x.ravel()
-        return (self.b + self.A @ flat + 0.5 * flat**2).reshape(x.shape)
+        return self.b + self.A @ x + 0.5 * x**2
 
     def Jaco(self, x):  # derivative-based mode
         jacobian = self.A.copy()
-        jacobian[np.diag_indices_from(jacobian)] += x.ravel()
-        return jacobian.reshape(x.shape + x.shape)
+        jacobian[np.diag_indices_from(jacobian)] += x
+        return jacobian
 
 
-m, n = 2, 8
+dims = [8] * 2 + [10, 2]  # block dimensions
+total = sum(dims)
 rng = np.random.default_rng(0)
 operator = CustomOperator(
-    rng.standard_normal((m * n, m * n)),
-    rng.standard_normal(m * n),
+    rng.standard_normal((total, total)),
+    rng.standard_normal(total),
 )
-pi0 = rng.dirichlet(np.ones(n), size=m)  # interior starting point, shape (m, n)
+pi0 = np.concatenate([rng.dirichlet(np.ones(n)) for n in dims])  # interior start, flat
 
-solution, info = fpbvi_solve(operator.value, pi0, jac=None)          # derivative-free
-solution, info = fpbvi_solve(operator.value, pi0, jac=operator.Jaco)  # derivative-based
+solution, info = fpbvi_solve(operator.value, pi0, dims, jac=None)          # derivative-free
+solution, info = fpbvi_solve(operator.value, pi0, dims, jac=operator.Jaco)  # derivative-based
 ```
 
 ## Solver API
@@ -104,7 +105,7 @@ solution, info = fpbvi_solve(operator.value, pi0, jac=operator.Jaco)  # derivati
 from fiberbundle_vi import fpbvi_solve
 
 solution, info = fpbvi_solve(
-    oper, pi0, jac=None, gap_tol=1e-8,
+    oper, pi0, dims, jac=None, gap_tol=1e-8,
     corrector="auto", maxnit=5000,
     verbose=False, print_preci=6,
 )
@@ -112,41 +113,44 @@ solution, info = fpbvi_solve(
 
 ### `fpbvi_solve(...)` parameters
 
-| Parameter     | Default  | Meaning                                                                                                                                                                                                                                                |
-| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `oper`        | required | The operator function. Expected ``value_Jaco(x) -> (F, JF)`` for ``jac=True``, and ``value(x) -> F`` for ``jac=False``, ``jac=None``, or a callable ``jac``.                                                                                           |
-| `pi0`         | required | Starting point: array of shape `(m, n)` or `(n,)` in the interior of $\Delta_n^m$ or $\Delta_n$.                                                                                                                                                       |
-| `jac`         | `None`   | How to obtain the Jacobian. `True`: `oper` returns `(F, JF)`. `None` or `False`: derivative-free mode, the Jacobian is approximated internally with Broyden updates. Callable: `oper(x)` returns the function value and `jac(x)` returns the Jacobian. |
-| `gap_tol`     | `1e-8`   | Required precision. The solver stops when `max_i gap_i(π) ≤ gap_tol`, where `gap_i(π) = π_i^T F_i(π) − min_a F_{i,a}(π)`.                                                                                                                              |
-| `corrector`   | `'auto'` | Corrector to use. `'kkt'` uses the corrector derived from the perturbed KKT conditions and `'barr'` uses the corrector derived from the barrier problem. `'auto'` (default) switches between the two automatically.                                    |
-| `maxnit`      | `5000`   | Maximum total number of predictor–corrector iterations.                                                                                                                                                                                                |
-| `verbose`     | `False`  | If `True`, print the iteration trace to stdout; `False` (the default) prints nothing.                                                                                                                                                                  |
-| `print_preci` | `6`      | Number of decimal places in the printed trace.                                                                                                                                                                                                         |
+| Parameter     | Default  | Meaning                                                                                                                                                                                                                                                               |
+| ------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `oper`        | required | The operator function on flat `(N,)` vectors. Expected ``value_Jaco(x) -> (F, JF)`` for ``jac=True``, and ``value(x) -> F`` for ``jac=False``, ``jac=None``, or a callable ``jac``. The required shapes are `F.shape == x.shape` and `JF.shape == x.shape + x.shape`. |
+| `pi0`         | required | Flat starting point in the interior of the product of simplices.                                                                                                                                                                                                      |
+| `dims`        | required | Block dimensions `(n_1, ..., n_m)`, with `sum_i n_i = pi0.size`.                                                                                                                                                                                                      |
+| `jac`         | `None`   | How to obtain the Jacobian. `True`: `oper` returns `(F, JF)`. `None` or `False`: derivative-free mode, the Jacobian is approximated internally with Broyden updates. Callable: `oper(x)` returns the function value and `jac(x)` returns the Jacobian.                |
+| `gap_tol`     | `1e-8`   | Required precision. The solver stops when `max_i gap_i(π) <= gap_tol`, where `gap_i(π) = π_i^T F_i(π) - min_a F_{i,a}(π)`.                                                                                                                                            |
+| `corrector`   | `'auto'` | Corrector to use. `'kkt'` uses the corrector derived from the perturbed KKT conditions and `'barr'` uses the corrector derived from the barrier problem. `'auto'` switches between the two automatically.                                                             |
+| `maxnit`      | `5000`   | Maximum total number of predictor–corrector iterations.                                                                                                                                                                                                               |
+| `verbose`     | `False`  | `True` prints the iteration trace to stdout; `False` (the default) prints nothing.                                                                                                                                                                                    |
+| `print_preci` | `6`      | Number of decimal places in the printed trace.                                                                                                                                                                                                                        |
 
 ### Return value
 
 `fpbvi_solve` returns `(solution, info)`:
 
-|            | Meaning                                                                                         |
-| ---------- | ----------------------------------------------------------------------------------------------- |
-| `solution` | Array of shape `(m, n)` or `(n,)` in $\Delta_n^m$ or $\Delta_n$, or `None` if the solver fails. |
-| `info[0]`  | `nit` — total number of predictor–corrector iterations.                                         |
-| `info[1]`  | Final gap: $\max_i \mathrm{gap}_i(\pi)$.                                                        |
-| `info[2]`  | `barrier_sum` — final barrier-parameter sum, $\sum_i \mathbf{1}^\top\tau_i$.                    |
-| `info[3]`  | `G_norm` — norm of the fixed-point bundle equation residual.                                    |
-| `info[4]`  | `avoid_n` — number of singularity-avoidance steps.                                              |
+|            | Meaning                                                                             |
+| ---------- | ----------------------------------------------------------------------------------- |
+| `solution` | Flat array of shape `(N,)` in $\prod_i\Delta_{n_i}$, or `None` if the solver fails. |
+| `info[0]`  | `nit` — total number of predictor–corrector iterations.                             |
+| `info[1]`  | Final gap: $\max_i \mathrm{gap}_i(\pi)$.                                            |
+| `info[2]`  | `barrier_sum` — final barrier-parameter sum, $\sum_i \mathbf{1}^\top\tau_i$.        |
+| `info[3]`  | `G_norm` — norm of the fixed-point bundle equation residual.                        |
+| `info[4]`  | `avoid_n` — number of singularity-avoidance steps.                                  |
 
 When `verbose=True`, the solver prints a header followed by one row per predictor–corrector iteration to stdout. The columns are `nit | gap | barrier_sum | G_norm | d_sign | ratio | accept | eta | tan | avoid_n`.
 
 ## What's in the package
 
-`pip install fiberbundle-vi` installs exactly three modules:
+`pip install fiberbundle-vi` installs exactly five modules:
 
-| Module                              | Contents                                                                                                                                                                            |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fiberbundle_vi/__init__.py`        | Exports `fpbvi_solve` and `__version__`.                                                                                                                                            |
-| `fiberbundle_vi/fpbvi_solver.py`    | The solver.                                                                                                                                                                         |
-| `fiberbundle_vi/find_root_scipy.py` | Bit-identical reimplementation of `scipy.optimize.elementwise.find_root`, used because it is faster than calling the SciPy function. See the SciPy documentation for the algorithm. |
+| Module                                 | Contents                                                                                                                                                                            |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fiberbundle_vi/__init__.py`           | Exports `fpbvi_solve` and `__version__`.                                                                                                                                            |
+| `fiberbundle_vi/fpbvi_solver.py`       | The solver.                                                                                                                                                                         |
+| `fiberbundle_vi/block_operations.py`   | Internal `_BlockOperations` handling block algebra for uniform and ragged block dimensions.                                                                                         |
+| `fiberbundle_vi/deriv_free_wrapper.py` | Internal `_DerivFreeWrapper`, the Broyden rank-one wrapper for derivative-free mode.                                                                                                |
+| `fiberbundle_vi/find_root_scipy.py`    | Bit-identical reimplementation of `scipy.optimize.elementwise.find_root`, used because it is faster than calling the SciPy function. See the SciPy documentation for the algorithm. |
 
 Everything else — `main.py`, `builtin_models.py`, `benchmarks/`, `tests/`, `data/`, `docs/`, `examples/` — lives only in the [GitHub repository](https://github.com/shb20tsinghua/FiberBundle_VI).
 
@@ -166,7 +170,7 @@ Everything else — `main.py`, `builtin_models.py`, `benchmarks/`, `tests/`, `da
 
 ### Built-in operator models
 
-`builtin_models.py` provides three model classes. `nn_F` and `payoff_F` are the random operators used in the paper experiments; they expose `value(x) -> F` and `value_Jaco(x) -> (F, JF)`. `grad_F` wraps the classical minimization benchmark problems and exposes `fun(z)`, `grad(z)` and `hess(z)`.
+`builtin_models.py` provides three model classes. `nn_F` and `payoff_F` are the random operators used in the paper experiments; they expose `value(x)`, which returns `F`, and `value_Jaco(x)`, which returns `(F, JF)`. `grad_F` wraps the classical minimization benchmark problems and exposes `fun(z)`, `grad(z)` and `hess(z)`.
 
 These models live in the repository, not in the pip package (`pip install fiberbundle-vi` installs the solver only).
 
@@ -176,7 +180,7 @@ These models live in the repository, not in the pip package (`pip install fiberb
 nn_F(seed, layer_widths, activation)
 ```
 
-A fully connected network with widths `layer_widths = [dim, *hidden_layers, dim]` and activation `0 = tanh`, `1 = sigmoid`, `2 = linear`. Weights use the rescaled Xavier normal distribution, which keeps the tanh activations out of saturation; biases are drawn from $N(0, 10^{-4})$. For a VI on $\Delta_n^m$, `dim = m*n` (use `m = 1` for $\Delta_n$). The input may be a 1-D vector of length `dim` or a 2-D array of shape `(m, n)`; a 2-D input is flattened internally, and the result is reshaped to the input shape before returning.
+A fully connected network with widths `layer_widths = [N, *hidden_layers, N]`, where `N = sum(dims)` is the flat dimension, and activation `0 = tanh`, `1 = sigmoid`, `2 = linear`. Weights use the rescaled Xavier normal distribution, which keeps the tanh activations out of saturation; biases are drawn from $N(0, 10^{-4})$. The input is a flat vector of length `N`; the value and Jacobian are returned flat, of shapes `(N,)` and `(N, N)`.
 
 ```python
 from builtin_models import nn_F
@@ -188,29 +192,30 @@ value, jacobian = network.value_Jaco(x)
 #### `payoff_F` — payoff-tensor operator
 
 ```python
-payoff_F(seed, m, n, r)
+payoff_F(seed, dims, r)
 ```
 
-The VI operator of a finite normal-form game with `m` players and `n` actions, represented by the gradient of a low-rank CP (canonical
+This class represents the VI operator of a finite normal-form game with `m` players, where player `i` has `n_i` actions (`dims = [n_1, ..., n_m]`), as the gradient of a low-rank CP (canonical
 polyadic) payoff function
 
 $$f_i(\pi)=\sum_{r=1}^{R}\prod_{j=1}^{m}\left(U_{r,i,j}\,\pi_j\right),
 \qquad
-F_i(\pi)=\nabla_{\pi_i} f_i(\pi), \qquad \pi_i\in\Delta_n ,$$
+F_i(\pi)=\nabla_{\pi_i} f_i(\pi), \qquad \pi_i\in\Delta_{n_i} ,$$
 
-reducing the storage from $n^m$ to $Rmn$. The entries of $U\in\mathbb{R}^{R\times m\times n\times m}$ are drawn from $N(1, 1/m)$; `rank = m*n` is the setting used in the experiments. The operator is defined on the product domain $\Delta_n^m$, with `m = 1` for $\Delta_n$.
+reducing the storage from $\prod_i n_i$ to $R\sum_i n_i$. The entries of $U$ are drawn from $N(1, 1/m)$.
 
 ```python
 from builtin_models import payoff_F
 
-payoff = payoff_F(0, 16, 16, 256)  # m = 16, n = 16, CP rank R = 256
+dims = [16] * 16
+payoff = payoff_F(0, dims, sum(dims))  # 16 players, 16 actions each, CP rank R = 256
 value, jacobian = payoff.value_Jaco(x)
 ```
 
 #### `grad_F` — gradient-field operator
 
 ```python
-grad_F(name, dim)
+grad_F(name, size)
 ```
 
 The VI operator of classical minimization benchmark problems with product-of-simplex constraints
@@ -220,7 +225,7 @@ $$\min_{\pi} f({\rm flatten}(\pi))
 \sum_a \pi_{i,a}=1,\ \pi_{i,a}\ge 0
 \quad (i=1,\dots,m) .$$
 
-`name` selects one of `rosenbrock`, `dixon_price`, `zakharov`, `quadratic`, `styblinski_tang` or `rastrigin`; `dim = m*n` is the flat dimension (use `m = 1` for $\Delta_n$). The input may be a 1-D vector of length `dim` or a 2-D array of shape `(m, n)`; a 2-D input is flattened internally, and the result is reshaped to the input shape before returning.
+`name` selects one of `rosenbrock`, `dixon_price`, `zakharov`, `quadratic`, `styblinski_tang` or `rastrigin`; `size = sum(dims)` is the flat dimension. The input is a flat vector of length `size`; `fun` returns a scalar, `grad` returns a flat gradient and `hess` returns the `(size, size)` Hessian.
 
 ```python
 from builtin_models import grad_F
@@ -239,10 +244,10 @@ hessian = model.hess(x)    # Jacobian in shape x.shape + x.shape
 python main.py
 ```
 
-The default is a payoff-tensor game with `m = n = 16`, `R = 256` and seed `0` in derivative-free mode. It prints the iteration trace and one result line such as:
+The default is a payoff-tensor game with `DIMS = [16] * 16 + [10, 2]`, CP rank `sum(DIMS) = 268` and seed `0` in derivative-free mode. It prints the iteration trace and one result line such as:
 
 ```text
-|  0  |True   |  246  |9.583179e-06|1.417575e-04|8.330841e-11|   0   |
+|  0  |True   |  424  |9.870001e-09|1.956618e-07|2.974384e-13|   4   |
 ```
 
 The main settings are:
@@ -250,9 +255,9 @@ The main settings are:
 | Constant       | Explanation and associated settings                                                                                                                                                                                                                 |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SEED`         | Seed for the operator parameters and the random Dirichlet starting point.                                                                                                                                                                           |
-| `DIMENSION`    | Dimension `(m, n)` of the product-of-simplex domain.                                                                                                                                                                                                |
-| `MODEL_NN`     | Neural-network operator. The network has widths `[m*n, *HIDDEN_LAYERS, m*n]`; configure `HIDDEN_LAYERS` (default `[m*n]`). Example: `MODEL = MODEL_NN; HIDDEN_LAYERS = [256, 128]`.                                                                 |
-| `MODEL_PAYOFF` | Payoff-tensor operator. The payoff tensor has `m` players, `n` actions and CP rank `RANK` (default `m*n`). Example: `MODEL = MODEL_PAYOFF; RANK = 256`.                                                                                             |
+| `DIMS`         | Block dimensions of the product-of-simplex domain, for example `[3, 5, 8]` (or `[n] * m` for the uniform case).                                                                                                                                     |
+| `MODEL_NN`     | Neural-network operator. The network has widths `[N, *HIDDEN_LAYERS, N]` with `N = sum(DIMS)`; configure `HIDDEN_LAYERS` (default `[N]`). Example: `MODEL = MODEL_NN; HIDDEN_LAYERS = [256, 128]`.                                                  |
+| `MODEL_PAYOFF` | Payoff-tensor operator. The payoff tensor has `m` players, with numbers of actions `DIMS`, and CP rank `RANK` (default `sum(DIMS)`). Example: `MODEL = MODEL_PAYOFF; RANK = 256`.                                                                     |
 | `MODEL_GRAD`   | Gradient-field operator. Select the field with `GRAD_PROBLEM` (default `"rosenbrock"`); options are `rosenbrock`, `dixon_price`, `zakharov`, `quadratic`, `styblinski_tang`, `rastrigin`. Example: `MODEL = MODEL_GRAD; GRAD_PROBLEM = "zakharov"`. |
 | `PLOT`         | Set `PLOT = True` to plot the iteration trace. The figure is written to `PLOT_OUTPUT` (default `docs/overview.png`).                                                                                                                                |
 
@@ -311,7 +316,7 @@ When the dimension is large, the KKT corrector needs more iterations than the ba
 - **Operators:**
   - *Neural-network model:* tanh network with architecture `[mn, mn, mn]`, Xavier normal initialization.
   - *Payoff-tensor model:* low-rank CP payoff with `R = mn`, `U ~ N(1, 1/m)`.
-- **Starting point:** random in $\Delta_n^m$ (shape `(m, n)`).
+- **Starting point:** random in $\Delta_n^m$.
 - **Precision:** `gap_tol = 1e-5`, i.e. $\mathrm{gap}_i(\pi)\le 1\text{e-}5$ for every player.
 - **Corrector:** barrier corrector only (`corrector="barr"`).
 - **Derivative-free:** `jac=False`.
@@ -369,7 +374,7 @@ SciPy's `trust-constr` is a widely used general-purpose minimizer, and `fpbvi_so
 | Method         | Solver                                                                                                                                 |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `trust-constr` | `scipy.optimize.minimize` with product-of-simplex constraint given by `Bounds` and `LinearConstraint`, analytic gradient, Hessian-free |
-| `fpbvi-auto`   | `fpbvi_solve(grad, x0, jac=False, corrector="auto")`, derivative-free                                                                  |
+| `fpbvi-auto`   | `fpbvi_solve(grad, x0, dims, jac=False, corrector="auto")`, derivative-free                                                            |
 
 Both methods use the same gap optimality measure and stopping rule. `fpbvi_solve` stops on this gap directly; `trust-constr` is stopped on the same gap by a callback, with its native criteria disabled.
 
@@ -378,10 +383,10 @@ The full tables — one per tolerance, all 26 shapes, and all four metrics (solv
 The table below shows the aggregate row of each tolerance.
 
 | gap_tol | trust-constr solved | trust-constr median (s) | trust-constr nit | trust-constr gap | fpbvi-auto solved | fpbvi-auto median (s) | fpbvi-auto nit | fpbvi-auto gap |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1e-5 | 1492/1560 | 0.1208 | 40 | 5.627e-06 | 1560/1560 | 0.0343 | 73 | 7.471e-06 |
-| 1e-8 | 1025/1560 | 0.2423 | 62 | 8.028e-09 | 1560/1560 | 0.0540 | 90 | 7.825e-09 |
-| 1e-12 | 378/1560 | 1.1509 | 1200 | 1.021e-09 | 1560/1560 | 0.0694 | 108 | 7.905e-13 |
+| ------- | ------------------- | ----------------------- | ---------------- | ---------------- | ----------------- | --------------------- | -------------- | -------------- |
+| 1e-5    | 1492/1560           | 0.1208                  | 40               | 5.627e-06        | 1560/1560         | 0.0343                | 73             | 7.471e-06      |
+| 1e-8    | 1025/1560           | 0.2423                  | 62               | 8.028e-09        | 1560/1560         | 0.0540                | 90             | 7.825e-09      |
+| 1e-12   | 378/1560            | 1.1509                  | 1200             | 1.021e-09        | 1560/1560         | 0.0694                | 108            | 7.905e-13      |
 
 ![Solved rate and median wall-clock time at gap_tol = 1e-5, 1e-8 and 1e-12, fpbvi-auto versus trust-constr](https://raw.githubusercontent.com/shb20tsinghua/FiberBundle_VI/main/docs/benchmark_summary.png)
 

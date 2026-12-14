@@ -22,6 +22,9 @@ keywords:
   - fiber bundle
   - interior-point methods
   - numerical experiments
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25078919"
 references:
   - type: article
     title: >-
