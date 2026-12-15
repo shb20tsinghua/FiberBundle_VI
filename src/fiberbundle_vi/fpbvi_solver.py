@@ -87,7 +87,7 @@ class _PathController:
         Force singularity avoidance every this many iterations.
     """
 
-    def __init__(self, size, tan0=0.1, tan_max=1.0, tan_min=1e-5, eta0=0.1, eta_max=0.8,
+    def __init__(self, size, tan0=0.1, tan_max=1.2, tan_min=1e-5, eta0=0.1, eta_max=0.8,
                  eta_min=1e-4, reg_max=10.0, reg_min=0.1, avoid_every=300):
         self.tan0, self.tan_max, self.tan_min = tan0, tan_max, tan_min
         self.eta0, self.eta_max, self.eta_min = eta0, eta_max, eta_min
@@ -117,7 +117,8 @@ class _PathController:
         self.tan = self.eta * tan_len
         return self.eta
 
-    def update(self, ratio, res_after, nit, pi_new, tau_isum_new, tau_check_new):
+    def update(self, ratio, res_after, nit, pi_new, tau_isum_new, tau_check_new,
+               tau_check):
         """Update the step length and regularization from one iteration."""
         finite = np.isfinite(ratio) and np.isfinite(pi_new).all() and np.isfinite(
             tau_isum_new).all() and np.isfinite(tau_check_new).all()
@@ -125,7 +126,8 @@ class _PathController:
                       < -self.offbundle_tol * np.abs(tau_isum_new)).any()
         corrupt = (not finite) or off_bundle
         correct = res_after < self.res_floor
-        accept = not corrupt and (ratio < 1.0 or correct)
+        accept = not corrupt and (ratio < 1.0 or
+                                  (correct and tau_check_new.max() < tau_check.max()))
         if accept:
             if ratio < 0.1:
                 tan_factor, reg_factor = 2.0, 0.5
@@ -193,7 +195,8 @@ class _PathEngine:
                 pass
 
             accept, avoid = self._controller.update(ratio, res_after, nit, pi_new,
-                                                    tau_isum_new, tau_check_new)
+                                                    tau_isum_new, tau_check_new,
+                                                    tau_check)
             if accept:
                 pi, tau_isum, tau_check = pi_new, tau_isum_new, tau_check_new
             if avoid:
