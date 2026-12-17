@@ -124,7 +124,7 @@ def run_instance(seed=SEED, model=MODEL, verbose=VERBOSE):
         f"{item:^7d}" if type(item) is int else f"{item:.{PRINT_PRECISION}e}"
         for item in summary)
     success = summary[1] <= GAP_TOL
-    return f"|{seed:^5d}|{repr(success):7}|{formatted}|\n"
+    return f"|{seed:^5d}|{repr(bool(success)):7}|{formatted}|\n"
 
 
 PLOT = False  # plot the convergence trace of the configured run
