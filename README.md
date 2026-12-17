@@ -131,7 +131,7 @@ solution, info = fpbvi_solve(
 
 |            | Meaning                                                                             |
 | ---------- | ----------------------------------------------------------------------------------- |
-| `solution` | Flat array of shape `(N,)` in $\prod_i\Delta_{n_i}$, or `None` if the solver fails. |
+| `solution` | Final iterate as a flat array of shape `(N,)` in $\prod_i\Delta_{n_i}$. |
 | `info[0]`  | `nit` — total number of predictor–corrector iterations.                             |
 | `info[1]`  | Final gap: $\max_i \mathrm{gap}_i(\pi)$.                                            |
 | `info[2]`  | `barrier_sum` — final barrier-parameter sum, $\sum_i \mathbf{1}^\top\tau_i$.        |

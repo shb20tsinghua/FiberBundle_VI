@@ -229,11 +229,10 @@ def test_solver_returns_known_solution_with_both_correctors(dims):
     for corrector in ("kkt", "barr"):
         solution, summary = fpbvi_solve(operator.value_Jaco, p, blockop.dims, jac=True,
                                         gap_tol=1e-8, corrector=corrector)
-        assert solution is not None
+        assert summary[1] <= 1e-8
         assert np.all(solution > 0)
         assert_allclose(blockop.sum(solution), np.ones(blockop.m), rtol=0, atol=1e-12)
         assert_allclose(solution, p, atol=1e-6)
-        assert summary[1] <= 1e-8
 
 
 def test_corrector_is_validated():
@@ -263,7 +262,6 @@ def test_gap_tol_is_respected(dims):
     for gap_tol in (1e-3, 1e-6):
         solution, summary = fpbvi_solve(operator.value_Jaco, start, blockop.dims,
                                         jac=True, gap_tol=gap_tol)
-        assert solution is not None
         assert summary[1] <= gap_tol
         values = operator.value(solution)
         reduced = values - blockop.expand(blockop.min(values))
@@ -285,7 +283,8 @@ def test_maxnit_is_respected(maxnit, capsys):
     solution, summary = fpbvi_solve(operator.value_Jaco, start, blockop.dims, jac=True,
                                     gap_tol=1e-12, maxnit=maxnit)
 
-    assert solution is None
+    assert solution.shape == start.shape
+    assert not (summary[1] <= 1e-12)
     assert summary[0] == maxnit
     assert "Maximum Iteration Number Exceeded!" in capsys.readouterr().out
 

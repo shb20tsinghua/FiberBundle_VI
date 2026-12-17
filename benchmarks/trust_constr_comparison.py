@@ -126,8 +126,6 @@ def run_fpbvi(problem, x0, corrector, blockop, hess_free=True):
                                      gap_tol=OPT_TOL, corrector=corrector,
                                      maxnit=MAXITER)
     elapsed = time.perf_counter() - started
-    if solution is None:
-        return dict(pi=x0, nit=info[0], time=elapsed, gap=np.inf, feasible=False)
     pi = solution
     feasible = is_feasible(pi, blockop)
     grad = problem.grad(pi)

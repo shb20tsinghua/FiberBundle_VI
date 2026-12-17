@@ -219,7 +219,7 @@ class _PathEngine:
                     getattr(self._record, column) for column in _SUMMARY_COLUMNS
                 ]
         print("Maximum Iteration Number Exceeded!")
-        return None, [getattr(self._record, column) for column in _SUMMARY_COLUMNS]
+        return pi, [getattr(self._record, column) for column in _SUMMARY_COLUMNS]
 
     def _avoid_singularity(self, tau_isum, tau_check):
         """Redistribute the barrier mass away from a singular point."""
@@ -380,8 +380,7 @@ def fpbvi_solve(oper, pi0, dims, jac=None, gap_tol=1e-8, corrector='auto', maxni
     Returns
     -------
     (solution, info)
-        ``solution`` is the final iterate (or ``None`` if the iteration
-        limit was hit); ``info`` is
+        ``solution`` is the final iterate.  ``info`` is
         ``[nit, gap, barrier_sum, G_norm, avoid_n]``.
 
     Raises

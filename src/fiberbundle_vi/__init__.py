@@ -9,6 +9,6 @@ approximation).
 """
 from .fpbvi_solver import fpbvi_solve
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 __all__ = ["fpbvi_solve", "__version__"]
