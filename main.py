@@ -22,6 +22,7 @@ SEED = 0  # random seed of the operator and starting point
 DIMS = [16] * 16 + [10, 2]  # number of actions per player
 DIMS = np.asarray(DIMS, dtype=np.intp)
 DERIVATIVE_FREE = True  # use derivative-free mode
+MATFREE_RANK = None  # None uses the dense branch; int < sum(DIMS) is matrix-free
 
 
 class CustomOperator:
@@ -117,7 +118,8 @@ def run_instance(seed=SEED, model=MODEL, verbose=VERBOSE):
     np.random.seed(seed)
     initial_point = np.concatenate([np.random.dirichlet(np.ones(n)) for n in DIMS])
 
-    solution, summary = fpbvi_solve(oper, initial_point, DIMS, jac=jac, gap_tol=GAP_TOL,
+    solution, summary = fpbvi_solve(oper, initial_point, DIMS, jac=jac,
+                                    matfree_rank=MATFREE_RANK, gap_tol=GAP_TOL,
                                     corrector=CORRECTOR, maxnit=MAX_ITERATIONS,
                                     verbose=verbose, print_preci=PRINT_PRECISION)
     formatted = "|".join(

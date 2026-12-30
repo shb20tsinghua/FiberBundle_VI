@@ -1,8 +1,9 @@
 """Predictor-corrector path-following solver for ``VI(F, Delta_{n_1} x ... x Delta_{n_m})``.
 
-``fpbvi_solve`` follows paths on the fixed-point bundle.  Derivative-free mode uses
-an internal Broyden approximation of the Jacobian.  The paper's notation is
-used:
+``fpbvi_solve`` follows paths on the fixed-point bundle. Derivative-based mode
+uses the supplied Jacobian. Derivative-free mode approximates it internally
+with Broyden updates, either in densely or in low-rank. The paper's
+notation is used:
 
 * ``dims``    -- block dimensions ``(n_1, ..., n_m)``; ``N = sum_i n_i``;
 * ``pi``      -- primal point, a ``(N,)`` array whose every block lies in
@@ -18,10 +19,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.linalg import cho_factor, cho_solve, lu_factor, lu_solve
 
 from .block_operations import _BlockOperations
-from .deriv_free_wrapper import _DerivFreeWrapper
+from .deriv_free_wrapper import _DerivFreeWrapper, _LowRankDerivFreeWrapper
+from .linear_solver import _FastLinearOperator, _LinearSolver
 
 # Iteration-trace layout (printed by ``fpbvi_solve`` when ``verbose=True``).
 _RECORD_COLUMNS = ("nit", "gap", "barrier_sum", "G_norm", "d_sign", "ratio", "accept",
@@ -32,6 +33,22 @@ _SUMMARY_COLUMNS = ("nit", "gap", "barrier_sum", "G_norm", "avoid_n")
 _EPS = np.finfo(float).eps
 _ROUNDOFF = 64.0 * _EPS
 _TINY = np.finfo(float).tiny
+
+
+def _scale_jacobian(jacobian, scale):
+    """Return a scaled dense matrix or scaled factor-carrying operator."""
+    if hasattr(jacobian, "factors"):
+
+        def factors():
+            diagonal, columns, rows = jacobian.factors()
+            return scale * diagonal, scale * columns, rows
+
+        return _FastLinearOperator(jacobian.shape, lambda v: scale * jacobian.matvec(v),
+                                   lambda v: scale * jacobian.rmatvec(v),
+                                   dtype=jacobian.dtype,
+                                   matmat=lambda v: scale * jacobian.matmat(v),
+                                   factors=factors)
+    return jacobian * scale
 
 
 @dataclass
@@ -169,14 +186,17 @@ class _PathEngine:
         The controller handling adaptation of the path-following process.
     blockop : _BlockOperations
         Block operations for the domain.
+    linear_solver : _LinearSolver
+        Linear-algebra back end for dense or low-rank solves.
     """
 
-    def __init__(self, value_Jaco, path_controller, blockop):
+    def __init__(self, value_Jaco, path_controller, blockop, linear_solver):
         self._value_Jaco = value_Jaco
         self._controller = path_controller
         self._blockop = blockop
         self._record = _Record()
         self._m, self._size = self._blockop.m, self._blockop.size
+        self._linear_solver = linear_solver
         self._index_mn = np.arange(self._size)
         self._ones = np.ones(self._m)
 
@@ -245,11 +265,8 @@ class _PathEngine:
         if value_only:
             return values, reduced, tau_check
 
-        bundle_jacobian = np.multiply(jacobian, pi[None, :], order="C")
-        bundle_jacobian.reshape(-1)[::self._size +
-                                    1] += (values -
-                                           blockop.expand(blockop.dot(pi, values)))
-        blockop.project(bundle_jacobian, pi)
+        bundle_jacobian = self._linear_solver.evaluate_state(blockop, jacobian, pi,
+                                                             values)
         return values, reduced, tau_check, bundle_jacobian
 
     def _compute_predictor(self, pi, tau_isum, enforce_decrease=False):
@@ -260,16 +277,12 @@ class _PathEngine:
         floor = self._controller.tau_floor * np.maximum(tau_isum, _TINY)
         tau = np.maximum(pi * regret, blockop.expand(floor))
         tau_isum = blockop.sum(tau)
-        bundle_jacobian.reshape(-1)[::self._size + 1] += blockop.expand(tau_isum)
+        bundle_jacobian = self._linear_solver.compute_corrector(
+            bundle_jacobian, blockop.expand(tau_isum))
         rhs = reduced - blockop.expand(tau_check)
-        if enforce_decrease:
-            direction_sign = 1
-            tangent = np.linalg.solve(bundle_jacobian, rhs)
-        else:
-            lu, pivots = lu_factor(bundle_jacobian, check_finite=False)
-            direction_sign = np.prod(np.sign(
-                np.diagonal(lu))) * (-1)**np.count_nonzero(pivots != self._index_mn)
-            tangent = lu_solve((lu, pivots), rhs, check_finite=False)
+        tangent, direction_sign = self._linear_solver.compute_predictor(
+            bundle_jacobian, rhs)
+        direction_sign = 1 if enforce_decrease else direction_sign
         tangent -= blockop.expand(blockop.dot(pi, tangent))
         return tangent, tau, direction_sign
 
@@ -289,16 +302,9 @@ class _PathEngine:
             pi_regret = np.sqrt(pi * regret)
             product = pi_regret - tau / pi_regret
             res_regu = np.sqrt(product.dot(product))
-        normal = (bundle_jacobian.T * weight[None, :]).dot(bundle_jacobian)
-        normal.reshape(-1)[::self._size +
-                           1] += self._controller.reg * min(1.0, res_regu / self._size)
-        normal_rhs = bundle_jacobian.T.dot(rhs)
-        try:
-            step = cho_solve(cho_factor(normal, lower=True, check_finite=False),
-                             normal_rhs, check_finite=False)
-        except np.linalg.LinAlgError:
-            step = np.linalg.solve(normal, normal_rhs)
-        return step
+        regularization = self._controller.reg * min(1.0, res_regu / self._size)
+        return self._linear_solver.select_corrector(bundle_jacobian, weight, rhs,
+                                                    regularization)
 
     def _compute_corrector(self, pi, tau):
         """Compute one regularized Newton corrector step at ``pi``."""
@@ -308,7 +314,8 @@ class _PathEngine:
         _residual = pi * values - tau
         residual = _residual - pi * blockop.expand(blockop.sum(_residual))
         res_norm = np.sqrt(residual.dot(residual))
-        bundle_jacobian.reshape(-1)[::self._size + 1] += blockop.expand(tau_isum)
+        bundle_jacobian = self._linear_solver.compute_corrector(
+            bundle_jacobian, blockop.expand(tau_isum))
         try:
             step = self._select_corrector(pi, bundle_jacobian, reduced, tau, tau_isum,
                                           residual, res_norm)
@@ -339,8 +346,8 @@ class _PathEngine:
         return pi_new, blockop.sum(tau_new), tau_check, dsign, ratio, res_after
 
 
-def fpbvi_solve(oper, pi0, dims, jac=None, gap_tol=1e-8, corrector='auto', maxnit=5000,
-                verbose=False, print_preci=6):
+def fpbvi_solve(oper, pi0, dims, jac=None, matfree_rank=None, gap_tol=1e-8,
+                corrector='auto', maxnit=5000, verbose=False, print_preci=6):
     """Run the path-following iteration.
 
     Parameters
@@ -359,6 +366,13 @@ def fpbvi_solve(oper, pi0, dims, jac=None, gap_tol=1e-8, corrector='auto', maxni
         `(F, JF)`. `None` or `False`: derivative-free mode, the Jacobian is
         approximated internally with Broyden updates. Callable: `oper(x)`
         returns the function value and `jac(x)` returns the Jacobian.
+    matfree_rank : int, optional
+        Rank of the low-rank Broyden approximation for derivative-free input.
+        If supplied and smaller than ``pi0.size``, the solver uses the
+        matrix-free branch with a low-rank Jacobian and Woodbury solves. If
+        ``None`` (the default), or if the rank is at least ``pi0.size``, the
+        dense derivative-free branch is used. The parameter is ignored when
+        an explicit Jacobian is supplied.
     gap_tol : float, optional
         Required precision (default ``1e-8``).  The solver stops when
         ``max_i gap_i(pi) <= gap_tol``, where
@@ -376,7 +390,6 @@ def fpbvi_solve(oper, pi0, dims, jac=None, gap_tol=1e-8, corrector='auto', maxni
         prints nothing.
     print_preci : int, optional
         Number of decimal places in the printed trace (default ``6``).
-
     Returns
     -------
     (solution, info)
@@ -418,10 +431,15 @@ def fpbvi_solve(oper, pi0, dims, jac=None, gap_tol=1e-8, corrector='auto', maxni
     if not ((pi0 > 0).all() and np.allclose(block_sums, 1.0, rtol=1e-12, atol=1e-12)):
         raise ValueError("pi0 must be in the interior of the product of simplices")
 
+    derivative_free = jac is None or jac is False
+    matrix_free = matfree_rank is not None and derivative_free
     if jac is True:
         value_Jaco = oper
-    elif jac is None or jac is False:
-        value_Jaco = _DerivFreeWrapper(oper).value_Jaco
+    elif derivative_free:
+        if matrix_free and matfree_rank < pi0.size:
+            value_Jaco = _LowRankDerivFreeWrapper(oper, matfree_rank).value_Jaco
+        else:
+            value_Jaco = _DerivFreeWrapper(oper).value_Jaco
     else:
         value_Jaco = lambda pi: (oper(pi), jac(pi))
 
@@ -434,12 +452,12 @@ def fpbvi_solve(oper, pi0, dims, jac=None, gap_tol=1e-8, corrector='auto', maxni
     max_value = np.max(np.abs(values))
     scale = min(1.0, _INITIAL_BARRIER_SUM / max_value) if max_value > 0.0 else 1.0
     if scale != 1.0:
-        value_Jaco_raw = value_Jaco
         gap_tol *= scale
+        value_Jaco_raw = value_Jaco
 
         def value_Jaco(pi):
             values, jacobian = value_Jaco_raw(pi)
-            return values * scale, jacobian * scale
+            return values * scale, _scale_jacobian(jacobian, scale)
 
     if corrector not in ["auto", "kkt", "barr"]:
         raise ValueError("corrector can only be auto, kkt, or barr")
@@ -451,7 +469,8 @@ def fpbvi_solve(oper, pi0, dims, jac=None, gap_tol=1e-8, corrector='auto', maxni
         print(_format_header(print_preci), end="", flush=True)
     path_controller = _PathController(size=pi0.size)
     blockop = _BlockOperations(dims)
-    engine = _PathEngine(value_Jaco, path_controller, blockop)
+    linear_solver = _LinearSolver(matrix_free, pi0.size)
+    engine = _PathEngine(value_Jaco, path_controller, blockop, linear_solver)
     solution, info = engine._follow_path(pi0, gap_tol, corrector, maxnit, verbose,
                                          print_preci)
     if scale != 1.0:

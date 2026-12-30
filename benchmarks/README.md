@@ -6,6 +6,9 @@ product-of-simplex domains. The tables summarize the results in
 `benchmark_1e-5.log`, `benchmark_1e-8.log` and `benchmark_1e-12.log`;
 the aggregate rows are summarized in the root `README.md`.
 
+The `fpbvi-auto` results use the dense derivative-free branch
+(`matfree_rank=None`); no matrix-free runs are included.
+
 Each row aggregates the six test problems and ten starting points of
 one shape (60 runs per method): *solved* is `solved/runs`, and the
 median time, median iterations (`nit`) and median final gap are

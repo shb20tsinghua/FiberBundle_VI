@@ -9,8 +9,9 @@ ragged block dimensions:
 * the singularity-avoidance update of the barrier mass;
 * convergence on a problem with a known solution for both correctors;
 * the ``gap_tol`` and ``maxnit`` stopping rules;
-* exactness of the Broyden Jacobian of the derivative-free wrapper on linear
-  operators.
+* exactness of the Broyden Jacobian of the dense derivative-free wrapper on
+  linear operators;
+* convergence of the matrix-free derivative-free branch.
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from numpy.testing import assert_allclose
 
 from fiberbundle_vi import fpbvi_solve
 from fiberbundle_vi.fpbvi_solver import (_BlockOperations, _DerivFreeWrapper,
-                                         _PathController, _PathEngine)
+                                         _PathController, _PathEngine, _LinearSolver)
 
 
 # --------------------------------------------------------------------- models
@@ -90,7 +91,8 @@ def _make_linear_problem(blockop, seed=0):
 
 def _configured_engine(operator, blockop):
     """Initialise ``_PathEngine`` exactly as ``fpbvi_solve`` does, without iterating."""
-    return _PathEngine(operator.value_Jaco, _PathController(blockop.size), blockop)
+    return _PathEngine(operator.value_Jaco, _PathController(blockop.size), blockop,
+                       _LinearSolver(False, blockop.size))
 
 
 # ------------------------------------------------------------------ validation
@@ -233,6 +235,20 @@ def test_solver_returns_known_solution_with_both_correctors(dims):
         assert np.all(solution > 0)
         assert_allclose(blockop.sum(solution), np.ones(blockop.m), rtol=0, atol=1e-12)
         assert_allclose(solution, p, atol=1e-6)
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+@pytest.mark.parametrize("matfree_rank", [1, 2])
+def test_matrix_free_derivative_free_solver(matfree_rank):
+    """The matrix-free derivative-free branch solves a known linear problem."""
+    blockop = _BlockOperations([2, 3])
+    operator, p = _make_linear_problem(blockop, seed=0)
+
+    solution, summary = fpbvi_solve(operator.value, p, blockop.dims, jac=None,
+                                    matfree_rank=matfree_rank, gap_tol=1e-8)
+
+    assert summary[1] <= 1e-8
+    assert_allclose(solution, p, atol=1e-6)
 
 
 def test_corrector_is_validated():

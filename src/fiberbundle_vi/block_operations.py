@@ -34,6 +34,7 @@ class _BlockOperations:
         self.size = dims.sum()
         self.dims = dims
         self.offsets = np.concatenate(([0], np.cumsum(dims)))
+        self.block_id = np.repeat(np.arange(self.m, dtype=np.intp), dims)
         self.uniform = (dims == dims[0]).all()
         self.zeros = np.zeros(self.m)
         self.index_m = np.arange(self.m)
@@ -45,15 +46,18 @@ class _BlockOperations:
                                               b.reshape(self.m, self.n), axis=-1)
             self.expand = lambda block_values: np.repeat(block_values, self.n)
             self.project = self._uniform_project
+            self._project_left = self._uniform_project_left
+            self._project_left_transpose = self._uniform_project_left_transpose
             self.find_roots = self._uniform_find_roots
         else:
-            self.block_id = np.repeat(np.arange(self.m, dtype=np.intp), dims)
             starts = self.offsets[:-1]
             self.sum = lambda x: np.add.reduceat(x, starts)
             self.min = lambda x: np.minimum.reduceat(x, starts)
             self.dot = lambda a, b: np.add.reduceat(a * b, starts)
             self.expand = lambda block_values: block_values[self.block_id]
             self.project = self._ragged_project
+            self._project_left = self._ragged_project_left
+            self._project_left_transpose = self._ragged_project_left_transpose
             self.find_roots = self._ragged_find_roots
         self.normalize = lambda x: x / self.expand(self.sum(x))
         if self.m == 1:
@@ -129,3 +133,48 @@ class _BlockOperations:
             for j in range(m):
                 start, stop = offsets[j], offsets[j + 1]
                 matrix[:, start:stop] -= block_sums[:, j, None] * pi[None, start:stop]
+
+    def _uniform_project_left(self, x, pi):
+        """Apply ``I - 1 pi_i^T`` to vectors or columns of a matrix."""
+        pi_ = pi.reshape(self.m, self.n)
+        view = x.reshape(self.m, self.n, -1)
+        return (view - (pi_[..., None] * view).sum(axis=1, keepdims=True)).reshape(
+            x.shape)
+
+    def _uniform_project_left_transpose(self, x, pi):
+        """Apply ``I - pi_i 1^T`` to vectors or columns of a matrix."""
+        pi_ = pi.reshape(self.m, self.n)
+        view = x.reshape(self.m, self.n, -1)
+        return (view - pi_[..., None] * view.sum(axis=1, keepdims=True)).reshape(
+            x.shape)
+
+    def _ragged_project_left(self, x, pi):
+        """Apply ``I - 1 pi_i^T`` to vectors or columns of a matrix."""
+        pi_view = pi[:, None] if x.ndim == 2 else pi
+        block_rows = np.add.reduceat(pi_view * x, self.offsets[:-1], axis=0)
+        return x - block_rows[self.block_id]
+
+    def _ragged_project_left_transpose(self, x, pi):
+        """Apply ``I - pi_i 1^T`` to vectors or columns of a matrix."""
+        block_sums = np.add.reduceat(x, self.offsets[:-1], axis=0)
+        pi_view = pi[:, None] if x.ndim == 2 else pi
+        return x - pi_view * block_sums[self.block_id]
+
+    def bundle_matvec(self, v, pi, centered, jacobian):
+        """Apply the projected bundle Jacobian to a vector."""
+        projected = self._project_left(v, pi)
+        result = (jacobian.matvec(pi * projected) + centered * projected)
+        return self._project_left(result, pi)
+
+    def bundle_rmatvec(self, v, pi, centered, jacobian):
+        """Apply the transpose of the projected bundle Jacobian to a vector."""
+        projected = self._project_left_transpose(v, pi)
+        result = pi * jacobian.rmatvec(projected) + centered * projected
+        return self._project_left_transpose(result, pi)
+
+    def bundle_matmat(self, v, pi, centered, jacobian):
+        """Apply the projected bundle Jacobian to a matrix of column vectors."""
+        projected = self._project_left(v, pi)
+        result = (jacobian.matmat(pi[:, None] * projected) +
+                  centered[:, None] * projected)
+        return self._project_left(result, pi)
