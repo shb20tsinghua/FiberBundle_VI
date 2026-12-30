@@ -1,6 +1,6 @@
 # Low-rank Linear Equation Solving
 
-The matrix-free branch is selected by passing `matfree_rank=r` to `fpbvi_solve` with derivative-free input (`jac=None` or `jac=False`). The value $r$ is the rank of the low-rank Broyden approximation, and the approximation has the form $J_F=\operatorname{diag}(s)+LR^\top$ with at most $r$ columns in $L$ and $R$. If `matfree_rank` is omitted, if $r\ge N$, or if an explicit Jacobian is supplied, the solver uses the dense branch. The matrix-free branch never forms a dense $N\times N$ matrix. This note describes the low-rank linear-algebra representation used by that branch.
+The matrix-free branch is selected by passing `matfree_rank=r` to `fpbvi_solve` with derivative-free input (`jac=None` or `jac=False`). The value $r$ is the rank of the low-rank Broyden approximation, and the approximation has the form $J_F={\rm diag}(s)+LR^\top$ with at most $r$ columns in $L$ and $R$. If `matfree_rank` is omitted, if $r\ge N$, or if an explicit Jacobian is supplied, the solver uses the dense branch. The matrix-free branch never forms a dense $N\times N$ matrix. This note describes the low-rank linear-algebra representation used by that branch.
 
 ## Woodbury form
 
@@ -29,7 +29,7 @@ $$
 Let the operator Jacobian be represented in the low-rank form
 
 $$
-J_F=\operatorname{diag}(s)+LR^\top,
+J_F={\rm diag}(s)+LR^\top,
 $$
 
 where $L$ and $R$ are the low-rank Broyden factor matrices of shape $N\times r$.
@@ -40,9 +40,9 @@ The bundle Jacobian is given by
 
 $$
 \begin{aligned}
-J_G&=P\left(J_F\operatorname{diag}(\pi)+\operatorname{diag}(PF)\right)P+\operatorname{diag}(\tau)\\
-&=P\left(\operatorname{diag}(s\circ \pi)+\operatorname{diag}(PF)\right)P
-+PLR^\top\operatorname{diag}(\pi)P+\operatorname{diag}(\tau).
+J_G&=P\left(J_F{\rm diag}(\pi)+{\rm diag}(PF)\right)P+{\rm diag}(\tau)\\
+&=P\left({\rm diag}(s\circ \pi)+{\rm diag}(PF)\right)P
++PLR^\top{\rm diag}(\pi)P+{\rm diag}(\tau).
 \end{aligned}
 $$
 
@@ -53,7 +53,7 @@ b=s\circ \pi+PF,
 \qquad
 U=PL,
 \qquad
-V=P^\top\operatorname{diag}(\pi)R.
+V=P^\top{\rm diag}(\pi)R.
 $$
 
 Then
@@ -61,7 +61,7 @@ Then
 $$
 J_G=A+UV^\top,
 \qquad
-A=P\operatorname{diag}(b)P+\operatorname{diag}(\tau),
+A=P{\rm diag}(b)P+{\rm diag}(\tau),
 $$
 
 where $U$ and $V$ are low-rank factor matrices of shape $N\times r$.
@@ -72,9 +72,9 @@ The base matrix $A$ satisfies
 
 $$
 \begin{aligned}
-A_i&=P_i\operatorname{diag}(b_i)P_i+\operatorname{diag}(\tau_i)\\
-&=\operatorname{diag}(b_i)-\mathbf{1}_i(b_i\circ \pi_i)^\top-b_i \pi_i^\top
-+\mathbf{1}_i(\pi_i^\top b_i)\pi_i^\top+\operatorname{diag}(\tau_i).
+A_i&=P_i{\rm diag}(b_i)P_i+{\rm diag}(\tau_i)\\
+&={\rm diag}(b_i)-\mathbf{1}_i(b_i\circ \pi_i)^\top-b_i \pi_i^\top
++\mathbf{1}_i(\pi_i^\top b_i)\pi_i^\top+{\rm diag}(\tau_i).
 \end{aligned}
 $$
 
@@ -91,11 +91,11 @@ $$
 Then
 
 $$
-A=\operatorname{blockdiag}(A_1,\ldots,A_m),
+A={\rm blockdiag}(A_1,\ldots,A_m),
 \qquad
 A_i=D_i+C_iE_i^\top,
 \qquad
-D_i=\operatorname{diag}(d_i),
+D_i={\rm diag}(d_i),
 $$
 
 where $C_i$ and $E_i$ are block low-rank factor matrices of shape $n_i\times 2$.
@@ -135,13 +135,13 @@ $$
 \det A_i=\det D_i\;\det S_i.
 $$
 
-In the above equations, $D,C,E$ and $U,V$ all come from the variable $\pi$, the operator value $F$, and the low-rank Broyden $J_F=\operatorname{diag}(s)+LR^\top$.
+In the above equations, $D,C,E$ and $U,V$ all come from the variable $\pi$, the operator value $F$, and the low-rank Broyden $J_F={\rm diag}(s)+LR^\top$.
 The matrix $C$ has shape $r\times r$, and $S_i$ has shape $2\times 2$.
 Thus, the largest linear system solved in a predictor step has size $r\times r$, and no matrix of shape $N\times N$ is ever constructed.
 
 ## Double Woodbury form of the normal matrix
 
-Let the weight be $W=\operatorname{diag}(w)$. Consider the weighted normal matrix
+Let the weight be $W={\rm diag}(w)$. Consider the weighted normal matrix
 
 $$
 \begin{aligned}
@@ -184,7 +184,7 @@ $$
 Define
 
 $$
-M_i=\operatorname{diag}(d_i^2\circ w_i)+\lambda I,
+M_i={\rm diag}(d_i^2\circ w_i)+\lambda I,
 \qquad
 O_i=[D_iW_iC_i,\;E_i],
 \qquad
@@ -194,7 +194,7 @@ $$
 Then,
 
 $$
-N_0=\operatorname{blockdiag}(N_{0,1},\ldots,N_{0,m}),
+N_0={\rm blockdiag}(N_{0,1},\ldots,N_{0,m}),
 \qquad
 N_{0,i}=M_i+O_iQ_i^\top,
 $$
@@ -213,7 +213,7 @@ where $J_G^\top r$ is the right-hand side.
 The right-hand side expands to
 
 $$
-J_G^\top r=d\circ r+\operatorname{concat}(E_iC_i^\top r_i)+VU^\top r.
+J_G^\top r=d\circ r+{\rm concat}(E_iC_i^\top r_i)+VU^\top r.
 $$
 
 Using the previous three Woodbury solves, the solution is
@@ -237,6 +237,6 @@ $$
 R_i=I+Q_i^\top M_i^{-1}O_i.
 $$
 
-In the above equations, $M,O,Q$ and $X,Y,V$ all come from the variable $\pi$, the operator value $F$, the weight $w$, and the low-rank Broyden $J_F=\operatorname{diag}(s)+LR^\top$.
+In the above equations, $M,O,Q$ and $X,Y,V$ all come from the variable $\pi$, the operator value $F$, the weight $w$, and the low-rank Broyden $J_F={\rm diag}(s)+LR^\top$.
 The matrices $C_1$ and $C_2$ have shape $r\times r$, and $M_i$ has shape $4\times 4$.
 Thus, the largest linear system solved in a corrector step has size $r\times r$, and no matrix of shape $N\times N$ is ever constructed.

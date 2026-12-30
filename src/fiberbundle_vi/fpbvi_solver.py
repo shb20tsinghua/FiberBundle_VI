@@ -367,12 +367,11 @@ def fpbvi_solve(oper, pi0, dims, jac=None, matfree_rank=None, gap_tol=1e-8,
         approximated internally with Broyden updates. Callable: `oper(x)`
         returns the function value and `jac(x)` returns the Jacobian.
     matfree_rank : int, optional
-        Rank of the low-rank Broyden approximation for derivative-free input.
-        If supplied and smaller than ``pi0.size``, the solver uses the
-        matrix-free branch with a low-rank Jacobian and Woodbury solves. If
-        ``None`` (the default), or if the rank is at least ``pi0.size``, the
-        dense derivative-free branch is used. The parameter is ignored when
-        an explicit Jacobian is supplied.
+        Rank ``r`` of the low-rank linear solver. If not `None` and `jac`
+        selects derivative-free mode, linear equations are solved using
+        Woodbury method with rank `min(r, N)` to avoid forming ``N x N`` dense
+        matrices. If ``None`` (the default) or if `jac` selects
+        derivative-based mode, the solver uses the dense linear solver.
     gap_tol : float, optional
         Required precision (default ``1e-8``).  The solver stops when
         ``max_i gap_i(pi) <= gap_tol``, where
