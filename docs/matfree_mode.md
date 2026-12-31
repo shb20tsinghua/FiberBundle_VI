@@ -1,6 +1,6 @@
 # Low-rank Linear Equation Solving
 
-The matrix-free branch is selected by passing `matfree_rank=r` to `fpbvi_solve` with derivative-free input (`jac=None` or `jac=False`). The value $r$ is the rank of the low-rank Broyden approximation, and the approximation has the form $J_F={\rm diag}(s)+LR^\top$ with at most $r$ columns in $L$ and $R$. If `matfree_rank` is omitted, if $r\ge N$, or if an explicit Jacobian is supplied, the solver uses the dense branch. The matrix-free branch never forms a dense $N\times N$ matrix. This note describes the low-rank linear-algebra representation used by that branch.
+The matrix-free mode is selected by passing `matfree_rank=r` to `fpbvi_solve` under derivative-free mode (`jac=None` or `jac=False`). In this mode, the solver performs linear equation solving of at most size $r\times r$, avoiding the formation of $N\times N$ dense matrices. This is achieved by approximating the operator Jacobian in low-rank Broyden form $J_F={\rm diag}(s)+LR^\top$ with $L$ and $R$ in shape $N\times r$, and transforming the linear equations in the algorithm into Woodbury form.
 
 ## Woodbury form
 
@@ -10,7 +10,7 @@ $$
 (A + UV^\top)^{-1}=A^{-1}-A^{-1}U\bigl(I+V^\top A^{-1}U\bigr)^{-1}V^\top A^{-1},
 $$
 
-where $A$ is the base matrix, $U$ and $V$ are the low-rank factors, and $I+V^\top A^{-1}U$ is the capacity matrix. In this form the product $UV^\top$ is not formed; the solve only needs applications of $A^{-1}$ and a small capacity solve.
+where $A$ is the base matrix, $U$ and $V$ are the low-rank factors, and $I+V^\top A^{-1}U$ is the capacity matrix. In Woodbury identity, $A$ is selected to be easy to inverse, the product $UV^\top$ of size $N\times N$ is never formed, and the only linear equation solving is a small capacity solve of size $r\times r$.
 
 The solution of $(A+UV^\top)x=b$ is
 
@@ -21,7 +21,7 @@ $$
 The determinant is
 
 $$
-\det (A + UV^\top)=\det A\,\det \left(I+V^\top A^{-1}U\right).
+\det (A + UV^\top)=\det A~\det \left(I+V^\top A^{-1}U\right).
 $$
 
 ## Woodbury form of the operator Jacobian
@@ -73,8 +73,8 @@ The base matrix $A$ satisfies
 $$
 \begin{aligned}
 A_i&=P_i{\rm diag}(b_i)P_i+{\rm diag}(\tau_i)\\
-&={\rm diag}(b_i)-\mathbf{1}_i(b_i\circ \pi_i)^\top-b_i \pi_i^\top
-+\mathbf{1}_i(\pi_i^\top b_i)\pi_i^\top+{\rm diag}(\tau_i).
+&={\rm diag}(b_i)-\mathbf{1}(b_i\circ \pi_i)^\top-b_i \pi_i^\top
++\mathbf{1}(\pi_i^\top b_i)\pi_i^\top+{\rm diag}(\tau_i).
 \end{aligned}
 $$
 
@@ -83,9 +83,9 @@ Define
 $$
 d_i=b_i+\tau_i,
 \qquad
-C_i=[\mathbf{1}_i,\;(\pi_i^\top b_i)\mathbf{1}_i-b_i],
+C_i=[\mathbf{1},~(\pi_i^\top b_i)\mathbf{1}-b_i],
 \qquad
-E_i=[-b_i\circ \pi_i,\;\pi_i].
+E_i=[-b_i\circ \pi_i,~\pi_i].
 $$
 
 Then
@@ -110,16 +110,16 @@ $$
 
 where $r$ is the right-hand side.
 
-Using the previous two Woodbury solves, the solution is
+Using the previous two Woodbury forms, the solution is
 
 $$
-x=J_G^{-1}r=A^{-1}r-A^{-1}U\,C^{-1}V^\top A^{-1}r,
+x=J_G^{-1}r=A^{-1}r-A^{-1}UC^{-1}V^\top A^{-1}r,
 $$
 $$
 C=I+V^\top A^{-1}U,
 $$
 $$
-A_i^{-1}y_i=D_i^{-1}y_i-D_i^{-1}C_i\,S_i^{-1}E_i^\top D_i^{-1}y_i,
+A_i^{-1}y_i=D_i^{-1}y_i-D_i^{-1}C_iS_i^{-1}E_i^\top D_i^{-1}y_i,
 $$
 $$
 S_i=I+E_i^\top D_i^{-1}C_i.
@@ -128,11 +128,11 @@ $$
 The determinant is
 
 $$
-\det J_G=\det A\;\det C=\prod_i \det A_i\;\det C,
+\det J_G=\det A~\det C=\prod_i \det A_i~\det C,
 $$
 
 $$
-\det A_i=\det D_i\;\det S_i.
+\det A_i=\det D_i~\det S_i.
 $$
 
 In the above equations, $D,C,E$ and $U,V$ all come from the variable $\pi$, the operator value $F$, and the low-rank Broyden $J_F={\rm diag}(s)+LR^\top$.
@@ -147,7 +147,7 @@ $$
 \begin{aligned}
 J_G^\top WJ_G+\lambda I
 &=(A^\top+VU^\top)W(A+UV^\top)+\lambda I\\
-&=A^\top WA+\lambda I+A^\top WU\,V^\top+VU^\top WA+VU^\top WU\,V^\top.
+&=A^\top WA+\lambda I+A^\top WUV^\top+VU^\top WA+VU^\top WUV^\top.
 \end{aligned}
 $$
 
@@ -164,14 +164,14 @@ $$
 Then, the normal matrix is a double Woodbury form
 
 $$
-N:=J_G^\top WJ_G+\lambda I,
+N_2:=J_G^\top WJ_G+\lambda I,
 \qquad
-N=N_1+VY^\top,
+N_2=N_1+VY^\top,
 \qquad
-N_1=N_0+XV^\top.
+N_1=N_0+XV^\top,
 $$
 
-The base matrix $N_0$ is block diagonal because $A$ is. Within each block, $A_i$ is diagonal plus rank two, so $N_{0,i}=A_i^\top W_iA_i+\lambda I$ is diagonal plus rank four. Thus $N_0^{-1}$ is applied block by block through a four-by-four Woodbury solve.
+where $X$, $Y$, and $V$ are low-rank factor matrices of shape $N\times r$.
 
 ## Blockwise Woodbury form of the base matrix of the normal matrix
 
@@ -186,9 +186,9 @@ Define
 $$
 M_i={\rm diag}(d_i^2\circ w_i)+\lambda I,
 \qquad
-O_i=[D_iW_iC_i,\;E_i],
+O_i=[D_iW_iC_i,~E_i],
 \qquad
-Q_i=[E_i,\;D_iW_iC_i+E_i(C_i^\top W_iC_i)].
+Q_i=[E_i,~D_iW_iC_i+E_i(C_i^\top W_iC_i)].
 $$
 
 Then,
@@ -216,10 +216,10 @@ $$
 J_G^\top r=d\circ r+{\rm concat}(E_iC_i^\top r_i)+VU^\top r.
 $$
 
-Using the previous three Woodbury solves, the solution is
+Using the previous three Woodbury forms, the solution is
 
 $$
-x=N^{-1}J_G^\top r=N_1^{-1}J_G^\top r-N_1^{-1}V C_2^{-1}Y^\top N_1^{-1}J_G^\top r.
+x=N_2^{-1}J_G^\top r=N_1^{-1}J_G^\top r-N_1^{-1}V C_2^{-1}Y^\top N_1^{-1}J_G^\top r.
 $$
 $$
 C_2=I+Y^\top N_1^{-1}V,
@@ -237,6 +237,6 @@ $$
 R_i=I+Q_i^\top M_i^{-1}O_i.
 $$
 
-In the above equations, $M,O,Q$ and $X,Y,V$ all come from the variable $\pi$, the operator value $F$, the weight $w$, and the low-rank Broyden $J_F={\rm diag}(s)+LR^\top$.
-The matrices $C_1$ and $C_2$ have shape $r\times r$, and $M_i$ has shape $4\times 4$.
+In the above equations, $M,O,Q$ and $X,Y,V$ all come from the variable $\pi$, the operator value $F$, the weight $w$, the regularization $\lambda$, and the low-rank Broyden $J_F={\rm diag}(s)+LR^\top$.
+The matrices $C_1$ and $C_2$ have shape $r\times r$, and $R_i$ has shape $4\times 4$.
 Thus, the largest linear system solved in a corrector step has size $r\times r$, and no matrix of shape $N\times N$ is ever constructed.
